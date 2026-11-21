@@ -11,8 +11,8 @@ class HomeMoreActivity final : public UiListActivity {
   void onEnter() override;
 
  private:
-  enum class Row : uint8_t { GetNew, BrowseFiles, Highlights, Plan, FileTransfer, OpdsBrowser };
-  static constexpr int MAX_ROWS = 6;
+  enum class Row : uint8_t { GetNew, Library, BrowseFiles, Highlights, Plan, FileTransfer, OpdsBrowser };
+  static constexpr int MAX_ROWS = 7;
 
   int listCount() const override { return rowCount; }
   void buildScreen(UiScreen& screen) override;

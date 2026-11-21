@@ -31,6 +31,7 @@ class ReadingLog {
 
   std::vector<ReadingEntry> entries;
   uint32_t seq = 0;
+  bool legacyScanned = false;  // books read before the log existed were imported
 
   // Missing file = empty log (not an error). extraEntries reserves room for
   // rows the caller is about to add, so the vector does not regrow.

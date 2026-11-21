@@ -99,6 +99,7 @@ void HomeActivity::onEnter() {
   log.load();
   linkLog();
   importRecentBooks();
+  importLegacyProgress();
   rebuildVisible();
   currentPage = std::min(currentPage, pageCount() - 1);
   fillPageInfo();
@@ -122,8 +123,8 @@ void HomeActivity::loop() {
     const Rect r = iconRect(static_cast<Icon>(i));
     if (!mappedInput.wasTapInRect(r.x, r.y, r.width, r.height)) continue;
     switch (static_cast<Icon>(i)) {
-      case Icon::Library:
-        activityManager.goToLibrary();
+      case Icon::Resume:
+        openLastBook();
         break;
       case Icon::Search:
         activityManager.goToLibrary(true);
@@ -189,11 +190,13 @@ void HomeActivity::loop() {
   }
 
   // Back is otherwise unused here: reopen the most recent book.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    const auto& recent = RECENT_BOOKS.getBooks();
-    if (!recent.empty() && !RecentBooksStore::isMissing(recent.front())) {
-      activityManager.goToReader(recent.front().path);
-    }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) openLastBook();
+}
+
+void HomeActivity::openLastBook() {
+  const auto& recent = RECENT_BOOKS.getBooks();
+  if (!recent.empty() && !RecentBooksStore::isMissing(recent.front())) {
+    activityManager.goToReader(recent.front().path);
   }
 }
 
@@ -373,6 +376,50 @@ void HomeActivity::importRecentBooks() {
   if (changed && !log.save()) LOG_ERR(TAG, "Failed to save reading log");
 }
 
+// Every other EPUB read before the log existed, found once by its cache folder
+// (/.crosspoint/epub_<hash of path>) holding a progress.bin. Their open times
+// are unknown, so they sort after books opened since, as "read earlier".
+void HomeActivity::importLegacyProgress() {
+  if (log.legacyScanned) return;
+  std::vector<size_t> cached;
+  cached.reserve(128);
+  {
+    HalFile dir = Storage.open(CACHE_DIR);
+    if (dir && dir.isDirectory()) {
+      dir.rewindDirectory();
+      for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+        nameBuf[0] = '\0';
+        entry.getName(nameBuf, NAME_BUF);
+        if (entry.isDirectory() && strncmp(nameBuf, "epub_", 5) == 0)
+          cached.push_back(strtoul(nameBuf + 5, nullptr, 10));
+      }
+    }
+  }
+  std::sort(cached.begin(), cached.end());
+
+  bool popupShown = false;
+  for (auto& item : items) {
+    const char* path = pathOf(item);
+    if (!FsHelpers::hasEpubExtension(std::string_view{path})) continue;
+    if (item.logIndex >= 0 && log.entries[item.logIndex].percent >= 0) continue;
+    const std::string key(path);
+    const size_t hash = std::hash<std::string>{}(key);
+    if (!std::binary_search(cached.begin(), cached.end(), hash)) continue;
+    snprintf(nameBuf, NAME_BUF, "%s/epub_%lu/progress.bin", CACHE_DIR, static_cast<unsigned long>(hash));
+    if (!Storage.exists(nameBuf)) continue;
+    if (!popupShown) {
+      GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+      popupShown = true;
+    }
+    if (item.logIndex < 0) item.logIndex = static_cast<int16_t>(log.upsert(path));
+    ReadingEntry& e = log.entries[item.logIndex];
+    lookUpInfo(item, e);
+    if (e.percent < 0) e.percent = 0;
+  }
+  log.legacyScanned = true;
+  if (!log.save()) LOG_ERR(TAG, "Failed to save reading log");
+}
+
 // ---------------------------------------------------------------------------
 // List state
 
@@ -391,15 +438,18 @@ void HomeActivity::rebuildVisible() {
     if (currentKind != 0 && static_cast<int>(item.kind) != currentKind - 1) continue;
     visible.push_back(static_cast<uint16_t>(i));
   }
-  // Opened items first, most recent first; then new ones, newest first.
+  // By when you last opened them, most recent first. Items read before the log
+  // existed (open time unknown) follow, then never-opened ones, newest first.
   std::sort(visible.begin(), visible.end(), [this](const uint16_t a, const uint16_t b) {
     const Item& ia = items[a];
     const Item& ib = items[b];
     const ReadingEntry* ea = entryFor(ia);
     const ReadingEntry* eb = entryFor(ib);
-    const uint32_t oa = ea && ea->percent >= 0 ? ea->opened : 0;
-    const uint32_t ob = eb && eb->percent >= 0 ? eb->opened : 0;
-    if (oa != ob) return oa > ob;
+    const auto tier = [](const ReadingEntry* e) { return !e || e->percent < 0 ? 0 : (e->opened > 0 ? 2 : 1); };
+    const int ta = tier(ea);
+    const int tb = tier(eb);
+    if (ta != tb) return ta > tb;
+    if (ta == 2 && ea->opened != eb->opened) return ea->opened > eb->opened;
     const int ga = newGroup(static_cast<uint8_t>(ia.kind));
     const int gb = newGroup(static_cast<uint8_t>(ib.kind));
     if (ga != gb) return ga < gb;
@@ -584,7 +634,7 @@ void HomeActivity::drawIcon(const Icon icon) const {
   const int cx = r.x + r.width / 2;
   const int cy = r.y + r.height / 2;
   switch (icon) {
-    case Icon::Library:  // open book
+    case Icon::Resume:  // open book
       for (const int side : {-1, 1}) {
         const int edge = cx + side * 14;
         renderer.drawLine(cx, cy - 8, edge, cy - 11, 2, true);

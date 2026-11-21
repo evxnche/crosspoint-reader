@@ -33,6 +33,7 @@ uint32_t ReadingLog::addString(const std::string_view s) {
 bool ReadingLog::load(const size_t extraEntries) {
   entries.clear();
   seq = 0;
+  legacyScanned = false;
   arena.clear();
 
   HalFile f;
@@ -76,7 +77,10 @@ bool ReadingLog::load(const size_t extraEntries) {
     const char* first = arena.c_str() + fields[0];
     if (header) {
       header = false;
-      if (count >= 2 && strcmp(first, HEADER) == 0) seq = strtoul(arena.c_str() + fields[1], nullptr, 10);
+      if (count >= 2 && strcmp(first, HEADER) == 0) {
+        seq = strtoul(arena.c_str() + fields[1], nullptr, 10);
+        legacyScanned = count >= 3 && arena[fields[2]] == '1';
+      }
     } else if (count >= 7 && arena[fields[6]] != '\0') {
       ReadingEntry e;
       e.percent = static_cast<int8_t>(strtol(first, nullptr, 10));
@@ -100,7 +104,7 @@ bool ReadingLog::save() const {
   std::string out;
   out.reserve(arena.size() + entries.size() * LINE_NUMBERS_MAX + 32);
   char numbers[LINE_NUMBERS_MAX];
-  snprintf(numbers, sizeof(numbers), "%s\t%lu\n", HEADER, static_cast<unsigned long>(seq));
+  snprintf(numbers, sizeof(numbers), "%s\t%lu\t%d\n", HEADER, static_cast<unsigned long>(seq), legacyScanned ? 1 : 0);
   out.append(numbers);
   for (const auto& e : entries) {
     snprintf(numbers, sizeof(numbers), "%d\t%d\t%d\t%lu\t%u\t%lu\t", e.percent, e.finished ? 1 : 0, e.infoDone ? 1 : 0,

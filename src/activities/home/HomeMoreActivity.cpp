@@ -24,6 +24,7 @@ void HomeMoreActivity::onEnter() {
     ++rowCount;
   };
   if (hasInbox) add(Row::GetNew, tr(STR_HOME_GET_NEW));
+  add(Row::Library, tr(STR_LIBRARY));
   add(Row::BrowseFiles, tr(STR_BROWSE_FILES));
   add(Row::Highlights, tr(STR_HIGHLIGHTS));
   add(Row::Plan, tr(STR_PLAN));
@@ -39,6 +40,9 @@ void HomeMoreActivity::activateIndex(const int index) {
   switch (rows[index]) {
     case Row::GetNew:
       activityManager.goToArticleSync();
+      break;
+    case Row::Library:
+      activityManager.goToLibrary();
       break;
     case Row::BrowseFiles:
       activityManager.goToFileBrowser();
