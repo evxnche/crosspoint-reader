@@ -241,6 +241,9 @@ bool ArticleSyncActivity::fetchPending(std::vector<Pending>& out) {
     if (std::find(synced.begin(), synced.end(), p.id) != synced.end()) continue;
     out.push_back(std::move(p));
   }
+  // The server lists newest first, but ORDER_PATH is oldest first and each
+  // download is appended to it, so fetch the oldest first.
+  std::reverse(out.begin(), out.end());
   return true;
 }
 
