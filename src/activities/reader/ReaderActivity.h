@@ -17,6 +17,8 @@ class ReaderActivity : public Activity {
   std::unique_ptr<EndOfBookOptions> endOfBookOptions;
   std::atomic<bool> endOfBookOptionsReady{false};
   std::atomic<bool> pageRendered{false};
+  // Latched by the render task when the end-of-book screen is shown; read at exit.
+  std::atomic<bool> reachedEnd{false};
   bool bookRemembered = false;
   void markPageRendered() { pageRendered.store(true, std::memory_order_release); }
   void rememberBookOnceRendered();

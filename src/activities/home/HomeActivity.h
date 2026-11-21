@@ -1,97 +1,90 @@
 #pragma once
-#include <functional>
+#include <cstdint>
+#include <string>
 #include <vector>
 
-#include "./FileBrowserActivity.h"
-#include "RecentBooksStore.h"
+#include "ReadingLog.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
 struct Rect;
 
+// Home: one reading list of everything on the card. Two tab rows filter it
+// (Reading / Finished, then All / Posts / Articles / Books / Documents); the
+// top bar opens Library, Library search, Settings and the "+" menu.
+//
+// Rows show title, author and time left from the ReadingLog. The log is
+// loaded on entry and freed with the activity, so it costs no heap while a
+// book is open.
 class HomeActivity final : public Activity {
-  ButtonNavigator buttonNavigator;
-  int selectorIndex = 0;
-  bool recentsLoading = false;
-  bool recentsLoaded = false;
-  bool firstRenderDone = false;
-  bool hasOpdsServers = false;
-  bool hasArticleInbox = false;  // one OPDS server is the Reader Inbox
-  bool coverRendered = false;      // Track if cover has been rendered once
-  bool coverBufferStored = false;  // Track if cover buffer is stored
-  uint8_t* coverBuffer = nullptr;  // HomeActivity's own buffer for cover image
-  size_t coverBufferSize = 0;      // Bytes allocated to coverBuffer
-  // Logical rect last passed to drawRecentBookCover. The cover snapshot only
-  // needs to cover this region, not the entire framebuffer, so we cache the
-  // tile instead of all 48 KB. Set in render() before the call.
-  int coverRectX = 0;
-  int coverRectY = 0;
-  int coverRectW = 0;
-  int coverRectH = 0;
-  std::vector<RecentBook> recentBooks;
-  const HomeMenuItem initialMenuItem;
-  const bool cleanInitialRefresh;
-
-  // Convert HomeMenuItem to menu index (used in onEnter)
-  static int menuItemToIndex(HomeMenuItem item, bool hasOpdsUrl, bool hasArticles) {
-    int i = 0;
-    if (item == HomeMenuItem::FILE_BROWSER) return i;
-    ++i;
-    if (item == HomeMenuItem::LIBRARY) return i;
-    ++i;
-    if (item == HomeMenuItem::HIGHLIGHTS) return i;
-    ++i;
-    if (item == HomeMenuItem::OPDS_BROWSER) return hasOpdsUrl ? i : 0;
-    if (hasOpdsUrl) ++i;
-    if (item == HomeMenuItem::ARTICLES) return hasArticles ? i : 0;
-    if (hasArticles) ++i;
-    if (item == HomeMenuItem::FILE_TRANSFER) return i;
-    ++i;
-    if (item == HomeMenuItem::PLAN) return i;
-    ++i;
-    if (item == HomeMenuItem::SETTINGS_MENU) return i;
-    return 0;
-  }
-
-  // Convert menu index to HomeMenuItem (used in loop)
-  static HomeMenuItem indexToMenuItem(int idx, bool hasOpdsUrl, bool hasArticles) {
-    int i = 0;
-    if (idx == i++) return HomeMenuItem::FILE_BROWSER;
-    if (idx == i++) return HomeMenuItem::LIBRARY;
-    if (idx == i++) return HomeMenuItem::HIGHLIGHTS;
-    if (hasOpdsUrl && idx == i++) return HomeMenuItem::OPDS_BROWSER;
-    if (hasArticles && idx == i++) return HomeMenuItem::ARTICLES;
-    if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
-    if (idx == i++) return HomeMenuItem::PLAN;
-    if (idx == i) return HomeMenuItem::SETTINGS_MENU;
-    return HomeMenuItem::NONE;
-  }
-  void onSelectBook(const std::string& path);
-  void onFileBrowserOpen();
-  void onLibraryOpen();
-  void onHighlightsOpen();
-  void onSettingsOpen();
-  void onFileTransferOpen();
-  void onPlanOpen();
-  void onOpdsBrowserOpen();
-  void onArticlesOpen();
-
-  int getMenuItemCount() const;
-  bool storeCoverBuffer();    // Store frame buffer for cover image
-  bool restoreCoverBuffer();  // Restore frame buffer from stored cover
-  void freeCoverBuffer();     // Free the stored cover buffer
-  void loadRecentBooks(int maxBooks);
-  void loadRecentCovers(int coverHeight);
-
  public:
+  // The menu-item argument is kept for ActivityManager::goHome() callers; the
+  // list has no menu rows to preselect.
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                        HomeMenuItem initialMenuItemValue = HomeMenuItem::NONE, bool cleanInitialRefresh = false)
-      : Activity("Home", renderer, mappedInput),
-        initialMenuItem(initialMenuItemValue),
-        cleanInitialRefresh(cleanInitialRefresh) {}
+                        HomeMenuItem /*initialMenuItem*/ = HomeMenuItem::NONE, bool cleanInitialRefresh = false)
+      : Activity("Home", renderer, mappedInput), cleanInitialRefresh(cleanInitialRefresh) {}
   void onEnter() override;
-  void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool isHomeActivity() const override { return true; }
+
+ private:
+  enum class Kind : uint8_t { Post, Article, Book, Document };
+  struct Item {
+    uint32_t path = 0;     // offset into `paths`
+    uint32_t arrival = 0;  // higher = newer: download order for posts/articles, file time otherwise
+    uint32_t size = 0;
+    int16_t logIndex = -1;  // index into log.entries, -1 = no entry yet
+    Kind kind = Kind::Book;
+  };
+  enum class Icon : uint8_t { Library, Search, Settings, More };
+  static constexpr int ICON_COUNT = 4;
+  static constexpr int KIND_TABS = 5;  // All, Posts, Articles, Books, Documents
+  static constexpr int NAME_BUF = 256;
+
+  // Every item's path, NUL-terminated, back to back. One allocation large
+  // enough to land in PSRAM, instead of hundreds of small internal-RAM strings.
+  std::string paths;
+  std::vector<Item> items;
+  std::vector<uint16_t> visible;  // items shown under the current tabs, in display order
+  ReadingLog log;
+  ButtonNavigator buttonNavigator;
+  int selected = -1;  // row on the current page picked with buttons/touch, -1 = none
+  bool firstRenderDone = false;
+  const bool cleanInitialRefresh;
+  char nameBuf[NAME_BUF] = {};
+
+  // Card scan
+  void scanCard();
+  void scanFolder(const char* folder, Kind kind);
+  uint32_t addPath(std::string_view folder, const char* name);
+  const char* pathOf(const Item& item) const { return paths.c_str() + item.path; }
+  void walk(const std::string& folder, int depth);
+  void applyArticleOrder();
+  void linkLog();
+  void importRecentBooks();
+
+  // List state
+  void rebuildVisible();
+  void fillPageInfo();
+  void lookUpInfo(const Item& item, ReadingEntry& entry);
+  int rowsPerPage() const;
+  int pageCount() const;
+  int pageStart() const;
+  int rowsOnPage() const;
+  void showPage(int page, int selectRow = -1);
+  void openItem(int visibleIndex);
+  const ReadingEntry* entryFor(const Item& item) const;
+
+  // Layout
+  int listTop() const;
+  void tabRects(int row, Rect* out, int count) const;
+  Rect iconRect(Icon icon) const;
+
+  // Drawing
+  void drawTopBar() const;
+  void drawIcon(Icon icon) const;
+  void drawTabs() const;
+  void drawList() const;
+  void drawRow(const Item& item, int y, bool isSelected) const;
 };

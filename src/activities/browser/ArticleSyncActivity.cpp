@@ -160,15 +160,15 @@ void ArticleSyncActivity::onExit() {
 
 void ArticleSyncActivity::onWifiReady(const bool connected) {
   if (!connected) {
-    LOG_ERR(TAG, "No Wi-Fi; opening the lists already on the card");
-    openArticles();
+    LOG_ERR(TAG, "No Wi-Fi; returning home");
+    markDone();
     return;
   }
   sync();
 }
 
 // loop() makes the switch: this can run inside onEnter() or a result handler.
-void ArticleSyncActivity::openArticles() {
+void ArticleSyncActivity::markDone() {
   RenderLock lock(*this);
   state = State::Done;
 }
@@ -282,7 +282,7 @@ void ArticleSyncActivity::sync() {
       finish();
       return;
     }
-    openArticles();
+    markDone();
     return;
   }
   // Rebuildable SD-font caches give TLS the room a multi-MB transfer needs.
@@ -360,13 +360,13 @@ void ArticleSyncActivity::sync() {
     finish();
     return;
   }
-  openArticles();
+  markDone();
 }
 
 void ArticleSyncActivity::loop() {
   if (state != State::Done || opened) return;
   opened = true;
-  activityManager.goToFileBrowser(FOLDER);
+  activityManager.goHome();
 }
 
 void ArticleSyncActivity::render(RenderLock&&) {

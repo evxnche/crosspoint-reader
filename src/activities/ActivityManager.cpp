@@ -19,6 +19,7 @@
 #include "home/FileBrowserActivity.h"
 #include "home/HighlightsActivity.h"
 #include "home/HomeActivity.h"
+#include "home/HomeMoreActivity.h"
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
@@ -252,14 +253,23 @@ void ActivityManager::goToHighlights() {
   replaceActivity(std::make_unique<HighlightsActivity>(renderer, mappedInput));
 }
 
+void ActivityManager::goToHomeMore() {
+  auto activity = makeUniqueNoThrow<HomeMoreActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: home more activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+
 void ActivityManager::goToPlan() { replaceActivity(std::make_unique<PlanActivity>(renderer, mappedInput)); }
 
 void ActivityManager::goToFileBrowser(std::string path) {
   replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
 }
 
-void ActivityManager::goToLibrary() {
-  auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput);
+void ActivityManager::goToLibrary(const bool startInSearch) {
+  auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput, startInSearch);
   if (!activity) {
     LOG_ERR("ACT", "OOM: library activity");
     return;

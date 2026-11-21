@@ -1,388 +1,705 @@
 #include "HomeActivity.h"
 
-#include <Bitmap.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
-#include <Utf8.h>
-#include <Xtc.h>
+#include <Logging.h>
+#include <Memory.h>
+#include <Pdf.h>
+#include <ZipFile.h>
+#include <strings.h>
 
 #include <algorithm>
 #include <cstring>
-#include <vector>
 
 #include "CrossPointSettings.h"
-#include "CrossPointState.h"
 #include "MappedInputManager.h"
-#include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
-#include "activities/browser/ArticleSyncActivity.h"
 #include "components/UITheme.h"
+#include "components/icons/book.h"
 #include "fontIds.h"
 
-int HomeActivity::getMenuItemCount() const {
-  int count = 6;  // File Browser, Library, Highlights, File transfer, Plan, Settings
-  if (!recentBooks.empty()) {
-    count += recentBooks.size();
-  }
-  if (hasOpdsServers) {
-    count++;
-  }
-  if (hasArticleInbox) {
-    count++;
-  }
-  return count;
+namespace {
+constexpr const char* TAG = "HOME";
+constexpr const char* POSTS_DIR = "/Articles/X";
+constexpr const char* ARTICLES_DIR = "/Articles/Web";
+constexpr const char* ARTICLES_ROOT = "Articles";
+// Every downloaded article's path, one per line, oldest first (ArticleSyncActivity).
+constexpr const char* ORDER_PATH = "/.crosspoint/articles_order.txt";
+constexpr const char* CACHE_DIR = "/.crosspoint";
+constexpr int MAX_DEPTH = 3;
+// Sized for a card with a few hundred articles and books; both land in PSRAM.
+constexpr size_t ITEMS_RESERVE = 512;
+constexpr size_t PATHS_RESERVE = 48 * 1024;
+
+// Layout (px). Rows are sized so eight fit under the bars on an 800 px screen.
+constexpr int TOP_BAR_H = 64;
+constexpr int TAB_H = 52;
+constexpr int ROW_H = 76;
+constexpr int FOOTER_H = 24;
+constexpr int SIDE_PAD = 18;
+constexpr int STATUS_W = 104;
+constexpr int ICON_SLOT_W = 56;
+constexpr int ROW_ICON_X = 14;
+constexpr int ROW_TEXT_X = 58;
+constexpr int TAB_PAD_MAX = 22;
+constexpr int TAB_PAD_MIN = 10;
+
+// Reading-time estimate. EPUB text is measured by the compressed size of its
+// HTML entries (about 3:1 deflate), at ~7.5 bytes of markup-included text per
+// word and 250 words a minute; plain text at ~6 bytes per word.
+constexpr uint32_t EPUB_COMPRESSED_BYTES_PER_MINUTE = 625;
+constexpr uint32_t TEXT_BYTES_PER_MINUTE = 1500;
+
+// Tab state survives trips into a book and back.
+int currentTab = 0;   // 0 = Reading, 1 = Finished
+int currentKind = 0;  // 0 = All, then one per Kind
+int currentPage = 0;
+
+bool endsWithNoCase(const std::string_view s, const char* suffix) {
+  const size_t n = strlen(suffix);
+  return s.size() >= n && strncasecmp(s.data() + s.size() - n, suffix, n) == 0;
 }
 
-void HomeActivity::loadRecentBooks(int maxBooks) {
-  recentBooks.clear();
-  const auto& books = RECENT_BOOKS.getBooks();
-  recentBooks.reserve(std::min(static_cast<int>(books.size()), maxBooks));
-
-  for (const RecentBook& book : books) {
-    // Limit to maximum number of recent books
-    if (recentBooks.size() >= maxBooks) {
-      break;
-    }
-
-    // Skip if file no longer exists
-    if (RecentBooksStore::isMissing(book)) {
-      continue;
-    }
-
-    recentBooks.push_back(book);
-  }
+// File name without folder or extension, for rows with no metadata title.
+void displayStem(const char* path, char* out, const size_t outSize) {
+  const char* slash = strrchr(path, '/');
+  const char* start = slash ? slash + 1 : path;
+  const char* dot = strrchr(start, '.');
+  const char* end = (dot && dot > start) ? dot : start + strlen(start);
+  snprintf(out, outSize, "%.*s", static_cast<int>(end - start), start);
 }
 
-void HomeActivity::loadRecentCovers(int coverHeight) {
-  recentsLoading = true;
-  bool showingLoading = false;
-  Rect popupRect;
-
-  int progress = 0;
-  for (RecentBook& book : recentBooks) {
-    if (!book.coverBmpPath.empty()) {
-      std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
-      if (!Storage.exists(coverPath.c_str())) {
-        // If epub, try to load the metadata for title/author and cover
-        if (FsHelpers::hasEpubExtension(book.path)) {
-          Epub epub(book.path, "/.crosspoint");
-          // Skip loading css since we only need metadata here
-          epub.load(false, true);
-
-          // Try to generate thumbnail image for Continue Reading card
-          if (!showingLoading) {
-            showingLoading = true;
-            popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-          }
-          GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-          bool success = epub.generateThumbBmp(coverHeight);
-          if (!success) {
-            RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-            book.coverBmpPath = "";
-          }
-          coverRendered = false;
-          requestUpdate();
-        } else if (FsHelpers::hasXtcExtension(book.path)) {
-          // Handle XTC file
-          Xtc xtc(book.path, "/.crosspoint");
-          if (xtc.load()) {
-            // Try to generate thumbnail image for Continue Reading card
-            if (!showingLoading) {
-              showingLoading = true;
-              popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-            }
-            GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-            bool success = xtc.generateThumbBmp(coverHeight);
-            if (!success) {
-              RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-              book.coverBmpPath = "";
-            }
-            coverRendered = false;
-            requestUpdate();
-          }
-        }
-      }
-    }
-    progress++;
-  }
-
-  recentsLoaded = true;
-  recentsLoading = false;
+uint32_t pathHash(const char* s) {
+  uint32_t h = 2166136261u;
+  for (; *s; ++s) h = (h ^ static_cast<uint8_t>(*s)) * 16777619u;
+  return h;
 }
+
+// Group order for never-opened items: posts and articles (download order),
+// then books and documents (file time).
+int newGroup(const uint8_t kind) { return kind <= 1 ? 0 : 1; }
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Lifecycle
 
 void HomeActivity::onEnter() {
+  // One lock across the scan: the render task must not draw half-built lists,
+  // and the card walk needs the SD bus to itself.
+  RenderLock lock(*this);
   Activity::onEnter();
 
-  hasOpdsServers = OPDS_STORE.hasServers();
-  OpdsServer inbox;
-  hasArticleInbox = ArticleSyncActivity::findInboxServer(inbox);
-  if (hasArticleInbox && OPDS_STORE.getCount() == 1) hasOpdsServers = false;
-
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  loadRecentBooks(metrics.homeRecentBooksCount);
-
-  const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE
-                      ? 0
-                      : base + menuItemToIndex(initialMenuItem, hasOpdsServers, hasArticleInbox);
-
-  // Trigger first update
+  const unsigned long started = millis();
+  scanCard();
+  log.load();
+  linkLog();
+  importRecentBooks();
+  rebuildVisible();
+  currentPage = std::min(currentPage, pageCount() - 1);
+  fillPageInfo();
+  LOG_INF(TAG, "%u items, %u shown, %lu ms", static_cast<unsigned>(items.size()), static_cast<unsigned>(visible.size()),
+          millis() - started);
   requestUpdate();
 }
 
-void HomeActivity::onExit() {
-  Activity::onExit();
-
-  // Free the stored cover buffer if any
-  freeCoverBuffer();
-}
-
-bool HomeActivity::storeCoverBuffer() {
-  // render() must have already set the cover rect; without it we'd be back to
-  // cloning the whole framebuffer.
-  if (coverRectW <= 0 || coverRectH <= 0) return false;
-  freeCoverBuffer();
-  const size_t needed = renderer.getRegionByteSize(coverRectX, coverRectY, coverRectW, coverRectH);
-  if (needed == 0) return false;
-  coverBuffer = static_cast<uint8_t*>(malloc(needed));
-  if (!coverBuffer) {
-    LOG_ERR("HOME", "OOM: cover buffer (%u bytes)", (unsigned)needed);
-    return false;
-  }
-  coverBufferSize = needed;
-  if (!renderer.copyRegionToBuffer(coverRectX, coverRectY, coverRectW, coverRectH, coverBuffer, coverBufferSize)) {
-    free(coverBuffer);
-    coverBuffer = nullptr;
-    coverBufferSize = 0;
-    return false;
-  }
-  return true;
-}
-
-bool HomeActivity::restoreCoverBuffer() {
-  if (!coverBuffer || coverRectW <= 0 || coverRectH <= 0) return false;
-  return renderer.copyBufferToRegion(coverRectX, coverRectY, coverRectW, coverRectH, coverBuffer, coverBufferSize);
-}
-
-void HomeActivity::freeCoverBuffer() {
-  if (coverBuffer) {
-    free(coverBuffer);
-    coverBuffer = nullptr;
-  }
-  coverBufferSize = 0;
-  coverBufferStored = false;
-}
-
 void HomeActivity::loop() {
-  const int menuCount = getMenuItemCount();
-  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Up && currentPage + 1 < pageCount()) {
+    showPage(currentPage + 1);
+    return;
+  }
+  if (swipe == MappedInputManager::SwipeDir::Down && currentPage > 0) {
+    showPage(currentPage - 1);
+    return;
+  }
 
-  auto activateSelection = [this] {
-    if (selectorIndex < recentBooks.size()) {
-      onSelectBook(recentBooks[selectorIndex].path);
+  for (int i = 0; i < ICON_COUNT; ++i) {
+    const Rect r = iconRect(static_cast<Icon>(i));
+    if (!mappedInput.wasTapInRect(r.x, r.y, r.width, r.height)) continue;
+    switch (static_cast<Icon>(i)) {
+      case Icon::Library:
+        activityManager.goToLibrary();
+        break;
+      case Icon::Search:
+        activityManager.goToLibrary(true);
+        break;
+      case Icon::Settings:
+        activityManager.goToSettings();
+        break;
+      case Icon::More:
+        activityManager.goToHomeMore();
+        break;
+    }
+    return;
+  }
+
+  Rect tabs[KIND_TABS];
+  for (int row = 0; row < 2; ++row) {
+    const int count = row == 0 ? 2 : KIND_TABS;
+    tabRects(row, tabs, count);
+    for (int i = 0; i < count; ++i) {
+      if (!mappedInput.wasTapInRect(tabs[i].x, tabs[i].y, tabs[i].width, tabs[i].height)) continue;
+      int& state = row == 0 ? currentTab : currentKind;
+      if (state != i) {
+        RenderLock lock(*this);
+        state = i;
+        selected = -1;
+        rebuildVisible();
+        currentPage = 0;
+        fillPageInfo();
+      }
+      requestUpdate();
       return;
     }
-    const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, hasOpdsServers, hasArticleInbox)) {
-      case HomeMenuItem::FILE_BROWSER:
-        onFileBrowserOpen();
-        break;
-      case HomeMenuItem::LIBRARY:
-        onLibraryOpen();
-        break;
-      case HomeMenuItem::HIGHLIGHTS:
-        onHighlightsOpen();
-        break;
-      case HomeMenuItem::OPDS_BROWSER:
-        onOpdsBrowserOpen();
-        break;
-      case HomeMenuItem::ARTICLES:
-        onArticlesOpen();
-        break;
-      case HomeMenuItem::FILE_TRANSFER:
-        onFileTransferOpen();
-        break;
-      case HomeMenuItem::PLAN:
-        onPlanOpen();
-        break;
-      case HomeMenuItem::SETTINGS_MENU:
-        onSettingsOpen();
-        break;
-      default:
-        break;
-    }
-  };
-
-  buttonNavigator.onNext([this, menuCount] {
-    selectorIndex = ButtonNavigator::nextIndex(selectorIndex, menuCount);
-    requestUpdate();
-  });
-
-  buttonNavigator.onPrevious([this, menuCount] {
-    selectorIndex = ButtonNavigator::previousIndex(selectorIndex, menuCount);
-    requestUpdate();
-  });
-
-  const auto swipe = mappedInput.wasSwipe();
-  if (swipe == MappedInputManager::SwipeDir::Up) {
-    selectorIndex = ButtonNavigator::nextIndex(selectorIndex, menuCount);
-    requestUpdate();
-    return;
-  }
-  if (swipe == MappedInputManager::SwipeDir::Down) {
-    selectorIndex = ButtonNavigator::previousIndex(selectorIndex, menuCount);
-    requestUpdate();
-    return;
   }
 
-  // Back is otherwise unused on the home menu: open the most recently read
-  // book directly (recentBooks is most-recent-first and already pruned of
-  // files missing from the SD card).
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back) && !recentBooks.empty()) {
-    onSelectBook(recentBooks[0].path);
-    return;
-  }
-
-  const int coverColumnCount = std::max(1, metrics.homeRecentBooksCount);
-  const int recentCount = std::min(static_cast<int>(recentBooks.size()), coverColumnCount);
-  const int coverColumnWidth = (renderer.getScreenWidth() - 2 * metrics.contentSidePadding) / coverColumnCount;
-  int touchedBook = -1;
-  const auto coverTouch = mappedInput.colTouch(touchedBook, metrics.contentSidePadding, coverColumnWidth, recentCount,
-                                               metrics.homeTopPadding,
-                                               metrics.homeTopPadding + metrics.homeCoverTileHeight, coverColumnWidth);
-  if (coverTouch != MappedInputManager::RowTouch::None) {
-    if (coverTouch == MappedInputManager::RowTouch::Down) {
-      if (selectorIndex != touchedBook) {
-        selectorIndex = touchedBook;
-        requestUpdate();
-      }
-    } else {
-      selectorIndex = touchedBook;
-      activateSelection();
+  int row = -1;
+  const auto touch = mappedInput.rowTouch(row, listTop(), ROW_H, rowsOnPage(), 0, INT32_MAX, ROW_H);
+  if (touch == MappedInputManager::RowTouch::Down) {
+    if (selected != row) {
+      selected = row;
+      requestUpdate();
     }
     return;
   }
-
-  const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
-  const int renderedMenuCount =
-      menuCount - (metrics.homeContinueReadingInMenu ? 0 : static_cast<int>(recentBooks.size()));
-  int menuRow = -1;
-  // Row height from the theme, not the metrics table: RoundedRaff draws
-  // font-derived rows and the touch grid must match the visuals exactly.
-  const int menuRowHeight = GUI.getMenuRowHeight(renderer);
-  const auto menuTouch = mappedInput.rowTouch(menuRow, menuTop, menuRowHeight + metrics.menuSpacing, renderedMenuCount,
-                                              0, INT32_MAX, menuRowHeight);
-  if (menuTouch != MappedInputManager::RowTouch::None) {
-    const int touchedIndex =
-        metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
-    if (menuTouch == MappedInputManager::RowTouch::Down) {
-      if (selectorIndex != touchedIndex) {
-        selectorIndex = touchedIndex;
-        requestUpdate();
-      }
-    } else {
-      selectorIndex = touchedIndex;
-      activateSelection();
-    }
+  if (touch == MappedInputManager::RowTouch::Tap) {
+    openItem(pageStart() + row);
     return;
   }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    activateSelection();
+  const int total = static_cast<int>(visible.size());
+  if (total > 0) {
+    const auto step = [this, total](const int delta) {
+      const int current = selected < 0 ? (delta > 0 ? -1 : 0) : pageStart() + selected;
+      const int next = (current + delta + total) % total;
+      showPage(next / rowsPerPage(), next % rowsPerPage());
+    };
+    buttonNavigator.onNext([&step] { step(1); });
+    buttonNavigator.onPrevious([&step] { step(-1); });
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && selected >= 0) {
+    openItem(pageStart() + selected);
+    return;
+  }
+
+  // Back is otherwise unused here: reopen the most recent book.
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    const auto& recent = RECENT_BOOKS.getBooks();
+    if (!recent.empty() && !RecentBooksStore::isMissing(recent.front())) {
+      activityManager.goToReader(recent.front().path);
+    }
   }
 }
 
 void HomeActivity::render(RenderLock&&) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto pageWidth = renderer.getScreenWidth();
-  const auto pageHeight = renderer.getScreenHeight();
-
   renderer.clearScreen();
-  bool bufferRestored = coverBufferStored && restoreCoverBuffer();
-
-  // Band spans topPadding..homeTopPadding: the cover tile starts at the fixed
-  // homeTopPadding, so the height must shrink by topPadding or the band (and a
-  // centered title, e.g. RoundedRaff's book title) sinks into the tile.
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.homeTopPadding - metrics.topPadding},
-                 metrics.homeContinueReadingInMenu && !recentBooks.empty() ? recentBooks[0].title.c_str() : nullptr);
-
-  // Record the tile rect so storeCoverBuffer (called from the theme) knows
-  // which sub-region of the framebuffer to snapshot. ~16 KB in Portrait
-  // instead of the 48 KB full framebuffer the previous bind captured.
-  coverRectX = 0;
-  coverRectY = metrics.homeTopPadding;
-  coverRectW = pageWidth;
-  coverRectH = metrics.homeCoverTileHeight;
-
-  GUI.drawRecentBookCover(renderer, Rect{0, metrics.homeTopPadding, pageWidth, metrics.homeCoverTileHeight},
-                          recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
-                          std::bind(&HomeActivity::storeCoverBuffer, this));
-
-  // Build menu items dynamically
-  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES),  tr(STR_LIBRARY), tr(STR_HIGHLIGHTS),
-                                        tr(STR_FILE_TRANSFER), tr(STR_PLAN),    tr(STR_SETTINGS_TITLE)};
-  std::vector<UIIcon> menuIcons = {Folder, Library, Bookmark, Transfer, Blocks, Settings};
-
-  if (hasOpdsServers) {
-    menuItems.insert(menuItems.begin() + 3, tr(STR_OPDS_BROWSER));
-    menuIcons.insert(menuIcons.begin() + 3, Blocks);
-  }
-
-  if (hasArticleInbox) {
-    const int at = hasOpdsServers ? 4 : 3;
-    menuItems.insert(menuItems.begin() + at, tr(STR_ARTICLES));
-    menuIcons.insert(menuIcons.begin() + at, Book);
-  }
-
-  if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
-    // Insert Continue Reading at the top if enabled in theme
-    menuItems.insert(menuItems.begin(), tr(STR_CONTINUE_READING));
-    menuIcons.insert(menuIcons.begin(), Book);
-  }
-
-  GUI.drawButtonMenu(
-      renderer,
-      Rect{0, metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset, pageWidth,
-           pageHeight - (metrics.headerHeight + metrics.homeTopPadding + metrics.verticalSpacing +
-                         metrics.homeMenuTopOffset + metrics.buttonHintsHeight)},
-      static_cast<int>(menuItems.size()),
-      metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
-      [&menuItems](int index) { return std::string(menuItems[index]); },
-      [&menuIcons](int index) { return menuIcons[index]; });
-
-  const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT), tr(STR_DIR_UP),
-                                            tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-
+  drawTopBar();
+  drawTabs();
+  drawList();
   renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  firstRenderDone = true;
+}
 
-  if (!firstRenderDone) {
-    firstRenderDone = true;
-    requestUpdate();
-  } else if (!recentsLoaded && !recentsLoading) {
-    recentsLoading = true;
-    loadRecentCovers(metrics.homeCoverHeight);
+// ---------------------------------------------------------------------------
+// Card scan
+
+void HomeActivity::scanCard() {
+  items.clear();
+  items.reserve(ITEMS_RESERVE);
+  paths.clear();
+  paths.reserve(PATHS_RESERVE);
+  scanFolder(POSTS_DIR, Kind::Post);
+  scanFolder(ARTICLES_DIR, Kind::Article);
+  applyArticleOrder();
+  walk("/", 0);
+}
+
+void HomeActivity::scanFolder(const char* folder, const Kind kind) {
+  HalFile dir = Storage.open(folder);
+  if (!dir || !dir.isDirectory()) return;
+  dir.rewindDirectory();
+  for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+    if (entry.isDirectory()) continue;
+    nameBuf[0] = '\0';
+    entry.getName(nameBuf, NAME_BUF);
+    if (nameBuf[0] == '.' || !FsHelpers::hasEpubExtension(std::string_view{nameBuf})) continue;
+    Item item;
+    item.path = addPath(folder, nameBuf);
+    item.size = static_cast<uint32_t>(entry.fileSize());
+    item.kind = kind;
+    items.push_back(item);
   }
 }
 
-void HomeActivity::onSelectBook(const std::string& path) { activityManager.goToReader(path); }
+uint32_t HomeActivity::addPath(const std::string_view folder, const char* name) {
+  const auto offset = static_cast<uint32_t>(paths.size());
+  paths.append(folder.data(), folder.size());
+  if (folder.empty() || folder.back() != '/') paths.push_back('/');
+  paths.append(name);
+  paths.push_back('\0');
+  return offset;
+}
 
-void HomeActivity::onFileBrowserOpen() { activityManager.goToFileBrowser(); }
+// Books and documents anywhere else on the card. Subfolders are visited after
+// the parent's handle is closed, so at most one directory is open at a time.
+void HomeActivity::walk(const std::string& folder, const int depth) {
+  std::vector<std::string> subfolders;
+  {
+    HalFile dir = Storage.open(folder.c_str());
+    if (!dir || !dir.isDirectory()) return;
+    dir.rewindDirectory();
+    for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      nameBuf[0] = '\0';
+      entry.getName(nameBuf, NAME_BUF);
+      if (nameBuf[0] == '\0' || nameBuf[0] == '.' || strcmp(nameBuf, "System Volume Information") == 0) continue;
+      if (entry.isDirectory()) {
+        // Posts and articles were listed by scanFolder().
+        if (depth == 0 && strcasecmp(nameBuf, ARTICLES_ROOT) == 0) continue;
+        if (depth < MAX_DEPTH) subfolders.push_back((folder == "/" ? folder : folder + "/") + nameBuf);
+        continue;
+      }
+      const std::string_view name{nameBuf};
+      Kind kind;
+      if (FsHelpers::hasEpubExtension(name) || FsHelpers::hasXtcExtension(name)) {
+        kind = Kind::Book;
+      } else if (FsHelpers::hasPdfExtension(name) || FsHelpers::hasTxtExtension(name) ||
+                 FsHelpers::hasMarkdownExtension(name)) {
+        kind = Kind::Document;
+      } else {
+        continue;
+      }
+      Item item;
+      item.path = addPath(folder, nameBuf);
+      item.size = static_cast<uint32_t>(entry.fileSize());
+      item.arrival = entry.modificationTime();
+      item.kind = kind;
+      items.push_back(item);
+    }
+  }
+  for (const auto& sub : subfolders) walk(sub, depth + 1);
+}
 
-void HomeActivity::onLibraryOpen() { activityManager.goToLibrary(); }
+// Posts and articles rank by their line in the download log: later = newer.
+void HomeActivity::applyArticleOrder() {
+  HalFile f;
+  if (!Storage.openFileForRead(TAG, ORDER_PATH, f)) return;
+  constexpr size_t CHUNK = 512;
+  auto chunk = makeUniqueNoThrow<char[]>(CHUNK);
+  if (!chunk) {
+    LOG_ERR(TAG, "OOM: order chunk");
+    return;
+  }
+  // Only posts and articles are listed at this point.
+  std::vector<uint32_t> hashes;
+  hashes.reserve(items.size());
+  for (const auto& item : items) hashes.push_back(pathHash(pathOf(item)));
 
-void HomeActivity::onHighlightsOpen() { activityManager.goToHighlights(); }
+  std::string line;
+  line.reserve(NAME_BUF);
+  uint32_t lineNo = 0;
+  const auto takeLine = [&] {
+    ++lineNo;
+    const uint32_t h = pathHash(line.c_str());
+    for (size_t i = 0; i < items.size(); ++i) {
+      if (hashes[i] == h && line == pathOf(items[i])) {
+        items[i].arrival = lineNo;
+        break;
+      }
+    }
+    line.clear();
+  };
+  for (int n = f.read(chunk.get(), CHUNK); n > 0; n = f.read(chunk.get(), CHUNK)) {
+    for (int i = 0; i < n; ++i) {
+      if (chunk[i] == '\n') {
+        takeLine();
+      } else if (line.size() < NAME_BUF) {
+        line.push_back(chunk[i]);
+      }
+    }
+  }
+  if (!line.empty()) takeLine();
+}
 
-void HomeActivity::onSettingsOpen() { activityManager.goToSettings(); }
+void HomeActivity::linkLog() {
+  std::vector<uint32_t> hashes;
+  hashes.reserve(log.entries.size());
+  for (const auto& e : log.entries) hashes.push_back(pathHash(log.path(e)));
+  for (auto& item : items) {
+    item.logIndex = -1;
+    const char* path = pathOf(item);
+    const uint32_t h = pathHash(path);
+    for (size_t i = 0; i < hashes.size(); ++i) {
+      if (hashes[i] == h && strcmp(log.path(log.entries[i]), path) == 0) {
+        item.logIndex = static_cast<int16_t>(i);
+        break;
+      }
+    }
+  }
+}
 
-void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
+// Books opened before the reading log existed: carry over their position so
+// they show as in progress, ordered as the recent list had them.
+void HomeActivity::importRecentBooks() {
+  const auto& recent = RECENT_BOOKS.getBooks();
+  bool changed = false;
+  for (auto it = recent.rbegin(); it != recent.rend(); ++it) {
+    auto found = std::find_if(items.begin(), items.end(), [&](const Item& i) { return it->path == pathOf(i); });
+    if (found == items.end() || found->logIndex >= 0) continue;
+    found->logIndex = static_cast<int16_t>(log.upsert(pathOf(*found)));
+    ReadingEntry& e = log.entries[found->logIndex];
+    log.setTitle(e, it->title);
+    log.setAuthor(e, it->author);
+    e.opened = ++log.seq;
+    lookUpInfo(*found, e);
+    if (e.percent < 0) e.percent = 0;
+    changed = true;
+  }
+  if (changed && !log.save()) LOG_ERR(TAG, "Failed to save reading log");
+}
 
-void HomeActivity::onPlanOpen() { activityManager.goToPlan(); }
+// ---------------------------------------------------------------------------
+// List state
 
-void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
+const ReadingEntry* HomeActivity::entryFor(const Item& item) const {
+  return item.logIndex >= 0 ? &log.entries[item.logIndex] : nullptr;
+}
 
-void HomeActivity::onArticlesOpen() { activityManager.goToArticleSync(); }
+void HomeActivity::rebuildVisible() {
+  visible.clear();
+  visible.reserve(items.size());
+  for (size_t i = 0; i < items.size(); ++i) {
+    const Item& item = items[i];
+    const ReadingEntry* e = entryFor(item);
+    const bool finished = e && e->finished;
+    if (finished != (currentTab == 1)) continue;
+    if (currentKind != 0 && static_cast<int>(item.kind) != currentKind - 1) continue;
+    visible.push_back(static_cast<uint16_t>(i));
+  }
+  // Opened items first, most recent first; then new ones, newest first.
+  std::sort(visible.begin(), visible.end(), [this](const uint16_t a, const uint16_t b) {
+    const Item& ia = items[a];
+    const Item& ib = items[b];
+    const ReadingEntry* ea = entryFor(ia);
+    const ReadingEntry* eb = entryFor(ib);
+    const uint32_t oa = ea && ea->percent >= 0 ? ea->opened : 0;
+    const uint32_t ob = eb && eb->percent >= 0 ? eb->opened : 0;
+    if (oa != ob) return oa > ob;
+    const int ga = newGroup(static_cast<uint8_t>(ia.kind));
+    const int gb = newGroup(static_cast<uint8_t>(ib.kind));
+    if (ga != gb) return ga < gb;
+    if (ia.arrival != ib.arrival) return ia.arrival > ib.arrival;
+    return strcmp(pathOf(ia), pathOf(ib)) < 0;
+  });
+}
+
+int HomeActivity::listTop() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  return safe.y + TOP_BAR_H + 2 * TAB_H;
+}
+
+int HomeActivity::rowsPerPage() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  return std::max(1, (safe.y + safe.height - listTop() - FOOTER_H) / ROW_H);
+}
+
+int HomeActivity::pageCount() const {
+  const int perPage = rowsPerPage();
+  return std::max(1, (static_cast<int>(visible.size()) + perPage - 1) / perPage);
+}
+
+int HomeActivity::pageStart() const { return currentPage * rowsPerPage(); }
+
+int HomeActivity::rowsOnPage() const {
+  return std::max(0, std::min(rowsPerPage(), static_cast<int>(visible.size()) - pageStart()));
+}
+
+void HomeActivity::showPage(const int page, const int selectRow) {
+  {
+    RenderLock lock(*this);
+    if (page != currentPage) {
+      currentPage = page;
+      fillPageInfo();
+    }
+    selected = selectRow;
+  }
+  requestUpdate();
+}
+
+void HomeActivity::openItem(const int visibleIndex) {
+  if (visibleIndex < 0 || visibleIndex >= static_cast<int>(visible.size())) return;
+  activityManager.goToReader(pathOf(items[visible[visibleIndex]]));
+}
+
+// Title, author and reading time for the rows about to be shown, looked up
+// once per file and kept in the log. Called with the render lock held.
+void HomeActivity::fillPageInfo() {
+  const int start = pageStart();
+  const int end = start + rowsOnPage();
+  int missing = 0;
+  for (int v = start; v < end; ++v) {
+    const ReadingEntry* e = entryFor(items[visible[v]]);
+    if (!e || !e->infoDone || e->fileSize != items[visible[v]].size) ++missing;
+  }
+  if (missing == 0) return;
+
+  if (missing > 2) GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  for (int v = start; v < end; ++v) {
+    Item& item = items[visible[v]];
+    const ReadingEntry* existing = entryFor(item);
+    if (existing && existing->infoDone && existing->fileSize == item.size) continue;
+    if (item.logIndex < 0) item.logIndex = static_cast<int16_t>(log.upsert(pathOf(item)));
+    lookUpInfo(item, log.entries[item.logIndex]);
+  }
+  if (!log.save()) LOG_ERR(TAG, "Failed to save reading log");
+}
+
+void HomeActivity::lookUpInfo(const Item& item, ReadingEntry& entry) {
+  const std::string path = pathOf(item);
+  uint32_t minutes = 0;
+  if (FsHelpers::hasEpubExtension(path)) {
+    Epub epub(path, CACHE_DIR);
+    std::string title;
+    std::string author;
+    if (epub.loadMetadata(title, author)) {
+      if (!title.empty()) log.setTitle(entry, title);
+      if (!author.empty()) log.setAuthor(entry, author);
+    }
+    uint32_t htmlBytes = 0;
+    ZipFile zip(path);
+    zip.enumerateFileEntries([&htmlBytes](const std::string_view name, uint32_t, const uint32_t compressedSize) {
+      if (endsWithNoCase(name, ".html") || endsWithNoCase(name, ".xhtml") || endsWithNoCase(name, ".htm")) {
+        htmlBytes += compressedSize;
+      }
+    });
+    minutes = htmlBytes / EPUB_COMPRESSED_BYTES_PER_MINUTE;
+
+    // Opened before the reading log existed: read the saved position.
+    HalFile f;
+    if (entry.percent < 0 && Storage.openFileForRead(TAG, epub.getCachePath() + "/progress.bin", f)) {
+      uint8_t data[10];
+      const int n = f.read(data, sizeof(data));
+      entry.percent = 0;
+      if (n >= 4 && epub.load(false, true)) {
+        const int spine = data[0] | (data[1] << 8);
+        int page = data[2] | (data[3] << 8);
+        if (page == 0xFFFF) page = 0;
+        const int pages = n >= 6 ? (data[4] | (data[5] << 8)) : 0;
+        if (spine >= epub.getSpineItemsCount()) {
+          entry.percent = 100;
+        } else {
+          const float chapter = pages > 0 ? static_cast<float>(page) / static_cast<float>(pages) : 0.0f;
+          entry.percent = static_cast<int8_t>(
+              std::clamp(static_cast<int>(epub.calculateProgress(spine, chapter) * 100.0f + 0.5f), 0, 100));
+        }
+      }
+    }
+  } else if (FsHelpers::hasPdfExtension(path)) {
+    const Pdf pdf(path, CACHE_DIR);
+    HalFile text = Storage.open(pdf.getTextPath().c_str());
+    if (text) minutes = static_cast<uint32_t>(text.fileSize()) / TEXT_BYTES_PER_MINUTE;
+  } else if (FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path)) {
+    minutes = item.size / TEXT_BYTES_PER_MINUTE;
+  }
+  entry.minutes = static_cast<uint16_t>(std::min<uint32_t>(minutes, UINT16_MAX));
+  entry.fileSize = item.size;
+  entry.infoDone = true;
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+
+Rect HomeActivity::iconRect(const Icon icon) const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const int right = safe.x + safe.width - SIDE_PAD + 12;
+  const int slot = static_cast<int>(icon);
+  return Rect{right - ICON_SLOT_W * (ICON_COUNT - slot), safe.y, ICON_SLOT_W, TOP_BAR_H};
+}
+
+// Tabs hug their labels; the second row tightens its padding to fit the width.
+void HomeActivity::tabRects(const int row, Rect* out, const int count) const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const char* labels[KIND_TABS];
+  if (row == 0) {
+    labels[0] = tr(STR_HOME_READING);
+    labels[1] = tr(STR_HOME_FINISHED);
+  } else {
+    labels[0] = tr(STR_HOME_ALL);
+    labels[1] = tr(STR_HOME_POSTS);
+    labels[2] = tr(STR_ARTICLES);
+    labels[3] = tr(STR_HOME_BOOKS);
+    labels[4] = tr(STR_HOME_DOCUMENTS);
+  }
+  int textTotal = 0;
+  for (int i = 0; i < count; ++i) textTotal += renderer.getTextWidth(UI_12_FONT_ID, labels[i]);
+  const int pad = std::clamp((safe.width - textTotal) / (2 * count), TAB_PAD_MIN, TAB_PAD_MAX);
+  int x = safe.x;
+  const int y = safe.y + TOP_BAR_H + row * TAB_H;
+  for (int i = 0; i < count; ++i) {
+    const int w = renderer.getTextWidth(UI_12_FONT_ID, labels[i]) + 2 * pad;
+    out[i] = Rect{x, y, w, TAB_H};
+    x += w;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+
+void HomeActivity::drawTopBar() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  int x = safe.x + SIDE_PAD;
+  const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
+
+  char clock[12];
+  if (halClock.isAvailable() && halClock.formatTime(clock, sizeof(clock), SETTINGS.clockFormat == 1)) {
+    renderer.drawText(UI_12_FONT_ID, x, safe.y + (TOP_BAR_H - lineH) / 2, clock);
+    x += renderer.getTextWidth(UI_12_FONT_ID, clock) + 14;
+  }
+  const bool showPercent = SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
+  GUI.drawBatteryLeft(renderer, Rect{x, safe.y + (TOP_BAR_H - 20) / 2, metrics.batteryWidth, metrics.batteryHeight},
+                      showPercent);
+
+  for (int i = 0; i < ICON_COUNT; ++i) drawIcon(static_cast<Icon>(i));
+}
+
+// Line-drawn glyphs, ~28 px, centred in their touch slot.
+void HomeActivity::drawIcon(const Icon icon) const {
+  const Rect r = iconRect(icon);
+  const int cx = r.x + r.width / 2;
+  const int cy = r.y + r.height / 2;
+  switch (icon) {
+    case Icon::Library:  // open book
+      for (const int side : {-1, 1}) {
+        const int edge = cx + side * 14;
+        renderer.drawLine(cx, cy - 8, edge, cy - 11, 2, true);
+        renderer.drawLine(edge, cy - 11, edge, cy + 9, 2, true);
+        renderer.drawLine(edge, cy + 9, cx, cy + 12, 2, true);
+      }
+      renderer.drawLine(cx, cy - 8, cx, cy + 12, 2, true);
+      break;
+    case Icon::Search:
+      renderer.drawRoundedRect(cx - 12, cy - 12, 19, 19, 2, 9, true);
+      renderer.drawLine(cx + 4, cy + 4, cx + 12, cy + 12, 3, true);
+      break;
+    case Icon::Settings:  // vertical sliders
+      for (int i = 0; i < 3; ++i) {
+        const int lx = cx - 10 + i * 10;
+        renderer.fillRect(lx, cy - 12, 2, 25, true);
+        const int knob = (i == 0) ? cy + 5 : (i == 1 ? cy - 6 : cy + 1);
+        renderer.fillRect(lx - 4, knob - 1, 10, 3, true);
+      }
+      break;
+    case Icon::More:  // plus
+      renderer.fillRect(cx - 12, cy - 1, 25, 3, true);
+      renderer.fillRect(cx - 1, cy - 12, 3, 25, true);
+      break;
+  }
+}
+
+void HomeActivity::drawTabs() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
+  const char* rowLabels[2][KIND_TABS] = {
+      {tr(STR_HOME_READING), tr(STR_HOME_FINISHED), nullptr, nullptr, nullptr},
+      {tr(STR_HOME_ALL), tr(STR_HOME_POSTS), tr(STR_ARTICLES), tr(STR_HOME_BOOKS), tr(STR_HOME_DOCUMENTS)}};
+  Rect tabs[KIND_TABS];
+  for (int row = 0; row < 2; ++row) {
+    const int count = row == 0 ? 2 : KIND_TABS;
+    const int active = row == 0 ? currentTab : currentKind;
+    tabRects(row, tabs, count);
+    for (int i = 0; i < count; ++i) {
+      const Rect& t = tabs[i];
+      const bool on = i == active;
+      if (on) {
+        renderer.fillRect(t.x, t.y, t.width, t.height, true);
+      } else {
+        // 2 px white seam between neighbouring grey tabs.
+        renderer.fillRectDither(t.x, t.y, t.width - 2, t.height, Color::LightGray);
+      }
+      const int textW = renderer.getTextWidth(UI_12_FONT_ID, rowLabels[row][i]);
+      renderer.drawText(UI_12_FONT_ID, t.x + (t.width - textW) / 2, t.y + (t.height - lineH) / 2, rowLabels[row][i],
+                        !on);
+    }
+    const int bottom = safe.y + TOP_BAR_H + (row + 1) * TAB_H - 1;
+    renderer.fillRectDither(safe.x, bottom, safe.width, 1, Color::DarkGray);
+  }
+}
+
+void HomeActivity::drawList() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const int top = listTop();
+  if (visible.empty()) {
+    UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, top + 3 * ROW_H, tr(STR_HOME_EMPTY));
+    return;
+  }
+  const int start = pageStart();
+  const int count = rowsOnPage();
+  for (int r = 0; r < count; ++r) {
+    drawRow(items[visible[start + r]], top + r * ROW_H, r == selected);
+  }
+  const int pages = pageCount();
+  if (pages > 1) {
+    char pageText[16];
+    snprintf(pageText, sizeof(pageText), "%d / %d", currentPage + 1, pages);
+    const int y = safe.y + safe.height - FOOTER_H + (FOOTER_H - renderer.getLineHeight(SMALL_FONT_ID)) / 2;
+    UITheme::drawCenteredText(renderer, safe, SMALL_FONT_ID, y, pageText);
+  }
+}
+
+void HomeActivity::drawRow(const Item& item, const int y, const bool isSelected) const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const ReadingEntry* e = entryFor(item);
+  const int statusX = safe.x + safe.width - STATUS_W;
+  const int textX = safe.x + ROW_TEXT_X;
+  const int textW = statusX - 12 - textX;
+  const int titleH = renderer.getLineHeight(UI_12_FONT_ID);
+  const int subH = renderer.getLineHeight(UI_10_FONT_ID);
+  const int textTop = y + (ROW_H - titleH - subH - 2) / 2;
+
+  renderer.fillRectDither(statusX, y, STATUS_W, ROW_H, Color::LightGray);
+  if (isSelected) renderer.fillRect(safe.x, y, 6, ROW_H, true);
+  renderer.drawIcon(BookIcon, safe.x + ROW_ICON_X, y + (ROW_H - 32) / 2, 32);
+
+  char stem[128];
+  const char* title = e ? log.title(*e) : "";
+  if (title[0] == '\0') {
+    displayStem(pathOf(item), stem, sizeof(stem));
+    title = stem;
+  }
+  renderer.drawText(UI_12_FONT_ID, textX, textTop,
+                    renderer.truncatedText(UI_12_FONT_ID, title, textW, EpdFontFamily::BOLD).c_str(), true,
+                    EpdFontFamily::BOLD);
+
+  // "Author · 3 hr 16 min" — time left at the current position.
+  char timeText[32] = {};
+  if (e && e->minutes > 0) {
+    const int left = e->percent > 0 ? e->minutes * (100 - e->percent) / 100 : e->minutes;
+    if (left >= 60) {
+      snprintf(timeText, sizeof(timeText), tr(STR_HOME_HOURS_MINUTES), left / 60, left % 60);
+    } else {
+      snprintf(timeText, sizeof(timeText), tr(STR_HOME_MINUTES), std::max(1, left));
+    }
+  }
+  const char* author = e ? log.author(*e) : "";
+  char subtitle[128];
+  snprintf(subtitle, sizeof(subtitle), "%s%s%s", author, (author[0] && timeText[0]) ? " \xC2\xB7 " : "", timeText);
+  renderer.drawText(UI_10_FONT_ID, textX, textTop + titleH + 2,
+                    renderer.truncatedText(UI_10_FONT_ID, subtitle, textW).c_str());
+
+  char status[8];
+  if (!e || e->percent < 0) {
+    snprintf(status, sizeof(status), "%s", tr(STR_HOME_NEW));
+  } else {
+    snprintf(status, sizeof(status), "%d%%", e->percent);
+  }
+  const int statusW = renderer.getTextWidth(UI_12_FONT_ID, status);
+  renderer.drawText(UI_12_FONT_ID, statusX + (STATUS_W - statusW) / 2, y + (ROW_H - titleH) / 2, status);
+
+  renderer.fillRectDither(safe.x, y + ROW_H - 1, statusX - safe.x, 1, Color::DarkGray);
+}

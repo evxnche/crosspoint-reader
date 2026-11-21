@@ -96,8 +96,9 @@ class ActivityManager {
   void goToSettings();
   void goToPlan();
   void goToFileBrowser(std::string path = {});
-  void goToLibrary();
+  void goToLibrary(bool startInSearch = false);
   void goToHighlights();
+  void goToHomeMore();
   void goToBrowser();
   void goToArticleSync();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);

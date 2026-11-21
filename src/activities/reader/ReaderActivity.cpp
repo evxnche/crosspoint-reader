@@ -12,6 +12,7 @@
 #include "EpubReaderActivity.h"
 #include "PdfReaderActivity.h"
 #include "ReaderUtils.h"
+#include "ReadingLog.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "TxtReaderActivity.h"
@@ -86,6 +87,13 @@ void ReaderActivity::rememberBookOnceRendered() {
 
 void ReaderActivity::onExit() {
   Activity::onExit();
+
+  // Home's Reading/Finished lists read this log; only books that actually
+  // rendered a page count as opened.
+  if (bookRemembered) {
+    ReadingLog::recordSession(bookPath, getScreenshotInfo().progressPercent, reachedEnd.load(std::memory_order_acquire),
+                              getBookTitle(), getBookAuthor());
+  }
 
   // Keep rebuildable font buffers from pinning the heap between reading sessions.
   if (auto* fontCache = renderer.getFontCacheManager()) {
@@ -197,6 +205,7 @@ void ReaderActivity::loop() {
 
 void ReaderActivity::render(RenderLock&&) {
   if (isAtEndOfBook()) {
+    reachedEnd.store(true, std::memory_order_release);
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
       if (!endOfBookOptions) LOG_ERR("READER", "OOM: EndOfBookOptions");

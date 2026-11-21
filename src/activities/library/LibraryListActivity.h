@@ -31,7 +31,8 @@
 // indexed book so an allocation failure remains recoverable on the C3.
 class LibraryListActivity final : public UiTabListActivity {
  public:
-  LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  // startInSearch opens the search keyboard on arrival (home's search icon).
+  LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool startInSearch = false);
 
   void onEnter() override;
   void onExit() override;
@@ -181,6 +182,7 @@ class LibraryListActivity final : public UiTabListActivity {
 
   bool lockNextConfirmRelease = false;
   bool lockNextBackRelease = false;
+  bool searchPending = false;
 
   // Row options modal (Recent long-press menu); owned here so it outlives the
   // touch event that opened it.

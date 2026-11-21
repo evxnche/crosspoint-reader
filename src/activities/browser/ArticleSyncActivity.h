@@ -7,8 +7,8 @@
 #include "activities/Activity.h"
 
 // Downloads every article saved to the Reader Inbox that this device has not
-// fetched before, then opens the article lists: X posts in /Articles/X, web
-// pages in /Articles/Web, each shown newest first.
+// fetched before, then returns home: X posts land in /Articles/X and web
+// pages in /Articles/Web, which home lists as Posts and Articles.
 //
 // The inbox is configured as an ordinary OPDS server (its URL ends in
 // /api/opds), so the same entry also browses it in the catalog browser; this
@@ -52,7 +52,7 @@ class ArticleSyncActivity final : public Activity {
   std::string destinationFor(const Pending& article) const;
   void loadSynced();
   void saveSynced() const;
-  void openArticles();
+  void markDone();
 
   OpdsServer server;
   State state = State::Connecting;
