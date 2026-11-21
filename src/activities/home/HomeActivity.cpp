@@ -197,6 +197,16 @@ void HomeActivity::loop() {
   }
 }
 
+// The top bar's icons sit in the status-bar band; taps elsewhere in it (clock,
+// battery) still open the light panel.
+bool HomeActivity::ownsStatusBarTap(const int x, const int y) const {
+  for (int i = 0; i < ICON_COUNT; ++i) {
+    const Rect r = iconRect(static_cast<Icon>(i));
+    if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return true;
+  }
+  return false;
+}
+
 void HomeActivity::render(RenderLock&&) {
   renderer.clearScreen();
   drawTopBar();

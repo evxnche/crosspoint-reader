@@ -51,6 +51,9 @@ class Activity {
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
+  // True when a status-bar tap at (x, y) hits the activity's own control, so it
+  // must not open the light panel.
+  virtual bool ownsStatusBarTap(int /*x*/, int /*y*/) const { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // Start a new activity without destroying the current one

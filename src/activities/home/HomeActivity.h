@@ -27,6 +27,7 @@ class HomeActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool isHomeActivity() const override { return true; }
+  bool ownsStatusBarTap(int x, int y) const override;
 
  private:
   enum class Kind : uint8_t { Post, Article, Book, Document };
