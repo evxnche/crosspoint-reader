@@ -74,6 +74,37 @@ void displayStem(const char* path, char* out, const size_t outSize) {
   snprintf(out, outSize, "%.*s", static_cast<int>(end - start), start);
 }
 
+// Home shows every string in lowercase. ASCII and Latin-1 capitals (À-Þ) are
+// folded; in may equal out. A copy cut short ends on a whole UTF-8 character.
+void lowerCopy(const char* in, char* out, const size_t outSize) {
+  size_t n = 0;
+  for (; in[n] != '\0' && n + 1 < outSize; ++n) {
+    auto c = static_cast<unsigned char>(in[n]);
+    if (c >= 'A' && c <= 'Z') {
+      c += 'a' - 'A';
+    } else if (n > 0 && static_cast<unsigned char>(in[n - 1]) == 0xC3 && c >= 0x80 && c <= 0x9E && c != 0x97) {
+      c += 0x20;
+    }
+    out[n] = static_cast<char>(c);
+  }
+  if (in[n] != '\0') {
+    size_t start = n;
+    while (start > 0 && (static_cast<unsigned char>(out[start - 1]) & 0xC0) == 0x80) --start;
+    if (start > 0) {
+      const auto lead = static_cast<unsigned char>(out[start - 1]);
+      const size_t len = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+      if (start - 1 + len > n) n = start - 1;
+    }
+  }
+  out[n] = '\0';
+}
+
+void lowerPopup(const GfxRenderer& renderer, const char* message) {
+  char text[48];
+  lowerCopy(message, text, sizeof(text));
+  GUI.drawPopup(renderer, text);
+}
+
 uint32_t pathHash(const char* s) {
   uint32_t h = 2166136261u;
   for (; *s; ++s) h = (h ^ static_cast<uint8_t>(*s)) * 16777619u;
@@ -408,7 +439,7 @@ void HomeActivity::importLegacyProgress() {
     snprintf(nameBuf, NAME_BUF, "%s/epub_%lu/progress.bin", CACHE_DIR, static_cast<unsigned long>(hash));
     if (!Storage.exists(nameBuf)) continue;
     if (!popupShown) {
-      GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+      lowerPopup(renderer, tr(STR_LOADING_POPUP));
       popupShown = true;
     }
     if (item.logIndex < 0) item.logIndex = static_cast<int16_t>(log.upsert(path));
@@ -508,7 +539,7 @@ void HomeActivity::fillPageInfo() {
   }
   if (missing == 0) return;
 
-  if (missing > 2) GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  if (missing > 2) lowerPopup(renderer, tr(STR_LOADING_POPUP));
   for (int v = start; v < end; ++v) {
     Item& item = items[visible[v]];
     const ReadingEntry* existing = entryFor(item);
@@ -601,12 +632,17 @@ const char* HomeActivity::tabLabel(const int row, const int index) {
 void HomeActivity::tabRects(const int row, Rect* out, const int count) const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
   int textTotal = 0;
-  for (int i = 0; i < count; ++i) textTotal += renderer.getTextWidth(UI_12_FONT_ID, tabLabel(row, i));
+  char label[32];
+  for (int i = 0; i < count; ++i) {
+    lowerCopy(tabLabel(row, i), label, sizeof(label));
+    textTotal += renderer.getTextWidth(UI_12_FONT_ID, label);
+  }
   const int pad = std::clamp((safe.width - textTotal) / (2 * count), TAB_PAD_MIN, TAB_PAD_MAX);
   int x = safe.x;
   const int y = safe.y + TOP_BAR_H + row * TAB_H;
   for (int i = 0; i < count; ++i) {
-    const int w = renderer.getTextWidth(UI_12_FONT_ID, tabLabel(row, i)) + 2 * pad;
+    lowerCopy(tabLabel(row, i), label, sizeof(label));
+    const int w = renderer.getTextWidth(UI_12_FONT_ID, label) + 2 * pad;
     out[i] = Rect{x, y, w, TAB_H};
     x += w;
   }
@@ -623,6 +659,7 @@ void HomeActivity::drawTopBar() const {
 
   char clock[12];
   if (halClock.isAvailable() && halClock.formatTime(clock, sizeof(clock), SETTINGS.clockFormat == 1)) {
+    lowerCopy(clock, clock, sizeof(clock));
     renderer.drawText(UI_12_FONT_ID, x, safe.y + (TOP_BAR_H - lineH) / 2, clock);
     x += renderer.getTextWidth(UI_12_FONT_ID, clock) + 14;
   }
@@ -684,9 +721,10 @@ void HomeActivity::drawTabs() const {
         // 2 px white seam between neighbouring grey tabs.
         renderer.fillRectDither(t.x, t.y, t.width - 2, t.height, Color::LightGray);
       }
-      const int textW = renderer.getTextWidth(UI_12_FONT_ID, tabLabel(row, i));
-      renderer.drawText(UI_12_FONT_ID, t.x + (t.width - textW) / 2, t.y + (t.height - lineH) / 2, tabLabel(row, i),
-                        !on);
+      char label[32];
+      lowerCopy(tabLabel(row, i), label, sizeof(label));
+      const int textW = renderer.getTextWidth(UI_12_FONT_ID, label);
+      renderer.drawText(UI_12_FONT_ID, t.x + (t.width - textW) / 2, t.y + (t.height - lineH) / 2, label, !on);
     }
     const int bottom = safe.y + TOP_BAR_H + (row + 1) * TAB_H - 1;
     renderer.fillRectDither(safe.x, bottom, safe.width, 1, Color::DarkGray);
@@ -697,7 +735,9 @@ void HomeActivity::drawList() const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
   const int top = listTop();
   if (visible.empty()) {
-    UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, top + 3 * ROW_H, tr(STR_HOME_EMPTY));
+    char empty[48];
+    lowerCopy(tr(STR_HOME_EMPTY), empty, sizeof(empty));
+    UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, top + 3 * ROW_H, empty);
     return;
   }
   const int start = pageStart();
@@ -728,14 +768,16 @@ void HomeActivity::drawRow(const Item& item, const int y, const bool isSelected)
   if (isSelected) renderer.fillRect(safe.x, y, 6, ROW_H, true);
   renderer.drawIcon(BookIcon, safe.x + ROW_ICON_X, y + (ROW_H - 32) / 2, 32);
 
-  char stem[128];
+  // One buffer for the title, then the subtitle.
+  char text[160];
   const char* title = e ? log.title(*e) : "";
   if (title[0] == '\0') {
-    displayStem(pathOf(item), stem, sizeof(stem));
-    title = stem;
+    displayStem(pathOf(item), text, sizeof(text));
+    title = text;
   }
+  lowerCopy(title, text, sizeof(text));
   renderer.drawText(UI_12_FONT_ID, textX, textTop,
-                    renderer.truncatedText(UI_12_FONT_ID, title, textW, EpdFontFamily::BOLD).c_str(), true,
+                    renderer.truncatedText(UI_12_FONT_ID, text, textW, EpdFontFamily::BOLD).c_str(), true,
                     EpdFontFamily::BOLD);
 
   // "Author · 3 hr 16 min" — time left at the current position.
@@ -749,14 +791,14 @@ void HomeActivity::drawRow(const Item& item, const int y, const bool isSelected)
     }
   }
   const char* author = e ? log.author(*e) : "";
-  char subtitle[128];
-  snprintf(subtitle, sizeof(subtitle), "%s%s%s", author, (author[0] && timeText[0]) ? " \xC2\xB7 " : "", timeText);
+  snprintf(text, sizeof(text), "%s%s%s", author, (author[0] && timeText[0]) ? " \xC2\xB7 " : "", timeText);
+  lowerCopy(text, text, sizeof(text));
   renderer.drawText(UI_10_FONT_ID, textX, textTop + titleH + 2,
-                    renderer.truncatedText(UI_10_FONT_ID, subtitle, textW).c_str());
+                    renderer.truncatedText(UI_10_FONT_ID, text, textW).c_str());
 
   char status[8];
   if (!e || e->percent < 0) {
-    snprintf(status, sizeof(status), "%s", tr(STR_HOME_NEW));
+    lowerCopy(tr(STR_HOME_NEW), status, sizeof(status));
   } else {
     snprintf(status, sizeof(status), "%d%%", e->percent);
   }
