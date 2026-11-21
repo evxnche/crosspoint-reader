@@ -41,7 +41,9 @@ class HomeActivity final : public Activity {
   };
   enum class Icon : uint8_t { Resume, Search, Settings, More };
   static constexpr int ICON_COUNT = 4;
-  static constexpr int KIND_TABS = 5;  // All, Posts, Articles, Books, Documents
+  static constexpr int KIND_TABS = 5;  // All, then one per entry of TAB_KINDS
+  // Second tab row after All: Books, Articles, Twitter (X posts), Others (PDF/TXT/MD).
+  static constexpr Kind TAB_KINDS[KIND_TABS - 1] = {Kind::Book, Kind::Article, Kind::Post, Kind::Document};
   static constexpr int NAME_BUF = 256;
 
   // Every item's path, NUL-terminated, back to back. One allocation large
@@ -82,6 +84,7 @@ class HomeActivity final : public Activity {
 
   // Layout
   int listTop() const;
+  static const char* tabLabel(int row, int index);
   void tabRects(int row, Rect* out, int count) const;
   Rect iconRect(Icon icon) const;
 

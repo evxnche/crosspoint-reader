@@ -57,7 +57,7 @@ constexpr uint32_t TEXT_BYTES_PER_MINUTE = 1500;
 
 // Tab state survives trips into a book and back.
 int currentTab = 0;   // 0 = Reading, 1 = Finished
-int currentKind = 0;  // 0 = All, then one per Kind
+int currentKind = 0;  // 0 = All, then TAB_KINDS[currentKind - 1]
 int currentPage = 0;
 
 bool endsWithNoCase(const std::string_view s, const char* suffix) {
@@ -435,7 +435,7 @@ void HomeActivity::rebuildVisible() {
     const ReadingEntry* e = entryFor(item);
     const bool finished = e && e->finished;
     if (finished != (currentTab == 1)) continue;
-    if (currentKind != 0 && static_cast<int>(item.kind) != currentKind - 1) continue;
+    if (currentKind != 0 && item.kind != TAB_KINDS[currentKind - 1]) continue;
     visible.push_back(static_cast<uint16_t>(i));
   }
   // By when you last opened them, most recent first. Items read before the log
@@ -581,27 +581,32 @@ Rect HomeActivity::iconRect(const Icon icon) const {
   return Rect{right - ICON_SLOT_W * (ICON_COUNT - slot), safe.y, ICON_SLOT_W, TOP_BAR_H};
 }
 
+const char* HomeActivity::tabLabel(const int row, const int index) {
+  if (row == 0) return index == 0 ? tr(STR_HOME_READING) : tr(STR_HOME_FINISHED);
+  if (index == 0) return tr(STR_HOME_ALL);
+  switch (TAB_KINDS[index - 1]) {
+    case Kind::Book:
+      return tr(STR_HOME_BOOKS);
+    case Kind::Article:
+      return tr(STR_ARTICLES);
+    case Kind::Post:
+      return tr(STR_HOME_TWITTER);
+    case Kind::Document:
+      return tr(STR_HOME_OTHERS);
+  }
+  return "";
+}
+
 // Tabs hug their labels; the second row tightens its padding to fit the width.
 void HomeActivity::tabRects(const int row, Rect* out, const int count) const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
-  const char* labels[KIND_TABS];
-  if (row == 0) {
-    labels[0] = tr(STR_HOME_READING);
-    labels[1] = tr(STR_HOME_FINISHED);
-  } else {
-    labels[0] = tr(STR_HOME_ALL);
-    labels[1] = tr(STR_HOME_POSTS);
-    labels[2] = tr(STR_ARTICLES);
-    labels[3] = tr(STR_HOME_BOOKS);
-    labels[4] = tr(STR_HOME_DOCUMENTS);
-  }
   int textTotal = 0;
-  for (int i = 0; i < count; ++i) textTotal += renderer.getTextWidth(UI_12_FONT_ID, labels[i]);
+  for (int i = 0; i < count; ++i) textTotal += renderer.getTextWidth(UI_12_FONT_ID, tabLabel(row, i));
   const int pad = std::clamp((safe.width - textTotal) / (2 * count), TAB_PAD_MIN, TAB_PAD_MAX);
   int x = safe.x;
   const int y = safe.y + TOP_BAR_H + row * TAB_H;
   for (int i = 0; i < count; ++i) {
-    const int w = renderer.getTextWidth(UI_12_FONT_ID, labels[i]) + 2 * pad;
+    const int w = renderer.getTextWidth(UI_12_FONT_ID, tabLabel(row, i)) + 2 * pad;
     out[i] = Rect{x, y, w, TAB_H};
     x += w;
   }
@@ -665,9 +670,6 @@ void HomeActivity::drawIcon(const Icon icon) const {
 void HomeActivity::drawTabs() const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
   const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
-  const char* rowLabels[2][KIND_TABS] = {
-      {tr(STR_HOME_READING), tr(STR_HOME_FINISHED), nullptr, nullptr, nullptr},
-      {tr(STR_HOME_ALL), tr(STR_HOME_POSTS), tr(STR_ARTICLES), tr(STR_HOME_BOOKS), tr(STR_HOME_DOCUMENTS)}};
   Rect tabs[KIND_TABS];
   for (int row = 0; row < 2; ++row) {
     const int count = row == 0 ? 2 : KIND_TABS;
@@ -682,8 +684,8 @@ void HomeActivity::drawTabs() const {
         // 2 px white seam between neighbouring grey tabs.
         renderer.fillRectDither(t.x, t.y, t.width - 2, t.height, Color::LightGray);
       }
-      const int textW = renderer.getTextWidth(UI_12_FONT_ID, rowLabels[row][i]);
-      renderer.drawText(UI_12_FONT_ID, t.x + (t.width - textW) / 2, t.y + (t.height - lineH) / 2, rowLabels[row][i],
+      const int textW = renderer.getTextWidth(UI_12_FONT_ID, tabLabel(row, i));
+      renderer.drawText(UI_12_FONT_ID, t.x + (t.width - textW) / 2, t.y + (t.height - lineH) / 2, tabLabel(row, i),
                         !on);
     }
     const int bottom = safe.y + TOP_BAR_H + (row + 1) * TAB_H - 1;
