@@ -2,6 +2,8 @@
 
 #include <I18n.h>
 
+#include <algorithm>
+
 #include "OpdsServerStore.h"
 #include "activities/browser/ArticleSyncActivity.h"
 #include "components/UITheme.h"
@@ -30,6 +32,11 @@ void HomeMoreActivity::onEnter() {
   add(Row::Plan, tr(STR_PLAN));
   add(Row::FileTransfer, tr(STR_FILE_TRANSFER));
   if (hasCatalogs) add(Row::OpdsBrowser, tr(STR_OPDS_BROWSER));
+  if (rowCount > 0) {
+    nav.selected = std::clamp(initialSelected, 0, rowCount - 1);
+    nav.top = std::clamp(initialTop, 0, rowCount - 1);
+    nav.followOnBuild = (initialTop == 0 && initialSelected > 0);
+  }
 }
 
 const char* HomeMoreActivity::headerTitle() const { return tr(STR_HOME_MORE); }

@@ -92,6 +92,11 @@ void EndOfBookOptions::onRowEvent(const fui::ActionEvent& event, void* user) {
 }
 
 EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputManager& input, std::string* openPath) {
+  // Left-edge Back swipe returns to the last page before routeTouch can swallow it.
+  if (input.wasBackGesture()) {
+    return Action::LastPage;
+  }
+
   // Touch goes through the FreeInkApp: render() registered the row hit rects;
   // route the snapshot and let onRowEvent record the tapped row.
   tappedRow = -1;

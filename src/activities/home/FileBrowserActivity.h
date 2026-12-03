@@ -69,4 +69,11 @@ class FileBrowserActivity final : public UiListActivity {
                                Mode mode = Mode::Books);
   void onEnter() override;
   void onExit() override;
+  std::optional<NavRoute> captureNavRoute() const override {
+    if (mode != Mode::Books) return std::nullopt;
+    NavRoute route;
+    route.kind = NavRoute::Kind::FileBrowser;
+    route.path = basepath;
+    return route;
+  }
 };

@@ -740,12 +740,14 @@ bool LibraryListActivity::handleButtons() {
       requestUpdate();
     } else if (groupsCollapsed) {
       restoreExpandedList();
+    } else if (mappedInput.wasBackGesture()) {
+      onGoBack();
     } else if (!tabsFocused() && !degraded) {
       // Keep the current list and viewport while returning focus to the tabs.
       nav.selected = 0;
       requestUpdate();
     } else {
-      onGoHome();
+      onGoBack();
     }
     return true;
   }

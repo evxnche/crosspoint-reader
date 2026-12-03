@@ -6,5 +6,9 @@
 // (EPUB, XTC, or TXT). Does nothing for other file types.
 void clearBookCache(const std::string& path);
 
+// Clears only saved reading progress (progress.bin / links.bin) for a book file,
+// leaving indexed metadata, thumbnails, bookmarks, and highlights intact.
+void clearBookProgress(const std::string& path);
+
 // Returns true if the directory name matches a book cache entry.
 bool isBookCacheDirectoryName(const char* name);

@@ -17,6 +17,10 @@ class OpdsServerListActivity final : public UiListActivity {
 
   void onEnter() override;
   void render(RenderLock&&) override;
+  std::optional<NavRoute> captureNavRoute() const override {
+    if (!pickerMode) return std::nullopt;
+    return NavRoute{NavRoute::Kind::OpdsServerList};
+  }
 
  private:
   int listCount() const override { return getItemCount(); }

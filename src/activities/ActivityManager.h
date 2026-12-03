@@ -12,6 +12,7 @@
 
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#include "NavRoute.h"
 #include "util/ScreenshotInfo.h"
 
 class Activity;    // forward declaration
@@ -51,8 +52,11 @@ class ActivityManager {
   MappedInputManager& mappedInput;
   std::vector<std::unique_ptr<Activity>> stackActivities;
   std::unique_ptr<Activity> currentActivity;
+  std::vector<NavRoute> navHistory;
+  static constexpr size_t MAX_NAV_HISTORY = 16;
 
   void exitActivity(const RenderLock& lock);
+  void recordCurrentRoute();
 
   // Pending activity to be launched on next loop iteration
   std::unique_ptr<Activity> pendingActivity;
@@ -89,8 +93,10 @@ class ActivityManager {
 
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);
+  // Records currentActivity's route (if any) in navHistory, then calls replaceActivity()
+  void navigateTo(std::unique_ptr<Activity>&& newActivity);
 
-  // goTo... functions are convenient wrapper for replaceActivity()
+  // goTo... functions are convenient wrapper for navigateTo() / replaceActivity()
   void goToFileTransfer();
   void goToUsbDrive();
   void goToSettings();
@@ -107,6 +113,8 @@ class ActivityManager {
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);
   void goToCrashReport();
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE, bool cleanInitialRefresh = false);
+  // Pops stacked sub-activities first, then navHistory routes, falling back to goHome().
+  void goBack(HomeMenuItem fallbackHomeItem = HomeMenuItem::NONE);
 
   // This will move current activity to stack instead of deleting it
   void pushActivity(std::unique_ptr<Activity>&& activity);

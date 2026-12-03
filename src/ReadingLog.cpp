@@ -159,7 +159,11 @@ void ReadingLog::recordSession(const std::string& path, const int percent, const
   log.load(1);
   ReadingEntry& e = log.entries[log.upsert(path)];
   e.percent = static_cast<int8_t>(std::clamp(reachedEnd ? 100 : percent, 0, 100));
-  if (reachedEnd) e.finished = true;
+  if (reachedEnd) {
+    e.finished = true;
+  } else if (e.finished && e.percent < 100) {
+    e.finished = false;
+  }
   if (!title.empty()) log.setTitle(e, title);
   if (!author.empty()) log.setAuthor(e, author);
   e.opened = ++log.seq;

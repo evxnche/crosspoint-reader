@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -10,6 +11,7 @@
 #include "ActivityResult.h"
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#include "NavRoute.h"
 #include "RenderLock.h"
 #include "util/ScreenshotInfo.h"
 
@@ -55,6 +57,9 @@ class Activity {
   // must not open the light panel.
   virtual bool ownsStatusBarTap(int /*x*/, int /*y*/) const { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
+  // Returns a lightweight route descriptor if navigating away should allow
+  // Back to return to this screen later without keeping it resident in RAM.
+  virtual std::optional<NavRoute> captureNavRoute() const { return std::nullopt; }
 
   // Start a new activity without destroying the current one
   // Note: requestUpdate() will be invoked automatically once resultHandler finishes
@@ -69,5 +74,6 @@ class Activity {
   // Convenience method to facilitate API transition to ActivityManager
   // TODO: remove this in near future
   static void onGoHome(HomeMenuItem item = HomeMenuItem::NONE);
+  static void onGoBack(HomeMenuItem fallback = HomeMenuItem::NONE);
   static void onSelectBook(const std::string& path);
 };

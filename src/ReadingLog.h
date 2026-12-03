@@ -51,7 +51,8 @@ class ReadingLog {
   void setAuthor(ReadingEntry& e, std::string_view s) { e.author = addString(s); }
 
   // Called when a reader closes: one load/update/save. Reaching the end of the
-  // book marks it finished, and it stays finished.
+  // book marks it finished; leaving earlier clears finished so paging back
+  // out of the end screen (or reopening earlier in a book) un-latches it.
   static void recordSession(const std::string& path, int percent, bool reachedEnd, const std::string& title,
                             const std::string& author);
 

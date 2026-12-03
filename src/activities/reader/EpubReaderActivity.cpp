@@ -169,10 +169,10 @@ EpubReaderActivity::~EpubReaderActivity() {
   ImageBlock::setExtractor(nullptr, nullptr);
   discardOverlayPage();  // free the overlay's page snapshot if one is held
 
-  if (footnoteDepth > 0 && epub) saveLinkStack();
+  if (!highlightPeekMode && footnoteDepth > 0 && epub) saveLinkStack();
 
   section.reset();
-  if (pendingReadFolderMove && epub) {
+  if (!highlightPeekMode && pendingReadFolderMove && epub) {
     const std::string srcPath = epub->getPath();
     const std::string oldCachePath = epub->getCachePath();
     const std::string dstPath = buildReadFolderDestination(srcPath);
@@ -254,6 +254,7 @@ bool EpubReaderActivity::loadBook() {
       pendingOffsetJump = pendingHighlightJump->offset;
       cachedChapterTotalPageCount = 0;
       cachedVisibleTextOffset.reset();
+      highlightPeekMode = true;
     }
     pendingHighlightJump.reset();
   }
@@ -456,7 +457,7 @@ void EpubReaderActivity::loop() {
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
 
-  if (SETTINGS.removeReadBooksFromRecents) {
+  if (!highlightPeekMode && SETTINGS.removeReadBooksFromRecents) {
     if (atEndOfBook && !recentsEntryRemoved) {
       recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
     } else if (!atEndOfBook && recentsEntryRemoved) {
@@ -465,7 +466,7 @@ void EpubReaderActivity::loop() {
     }
   }
 
-  if (atEndOfBook) {
+  if (!highlightPeekMode && atEndOfBook) {
     pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
   } else {
     pendingReadFolderMove = false;
@@ -1565,6 +1566,7 @@ void EpubReaderActivity::clearDeferredReposition() {
 }
 
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
+  if (highlightPeekMode) return true;
   std::optional<uint32_t> offset;
   if (section && spineIndex == currentSpineIndex && currentPage >= 0 && currentPage < section->pageCount) {
     offset = (currentPage == section->currentPage && currentPageVisibleOffset.has_value())
@@ -2203,6 +2205,10 @@ void EpubReaderActivity::handleOverlayInput() {
       default:
         break;
     }
+    if (mappedInput.wasBackGesture()) {
+      closeOverlayToPage();
+      return;
+    }
     if (routed.routed) return;  // a touch frame the chrome consumed (or dead space)
 
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
@@ -2352,6 +2358,10 @@ void EpubReaderActivity::handleOverlayInput() {
   // FUI routes every touch frame over the sheet, so a swipe's frames count as
   // routed (without dispatching -- too much travel for a tap) and the gesture
   // would otherwise never be seen.
+  if (mappedInput.wasBackGesture()) {
+    dismissPanel();
+    return;
+  }
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
     pageList(swipe == MappedInputManager::SwipeDir::Up ? 1 : -1);

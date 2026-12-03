@@ -17,11 +17,13 @@
 #include <cstring>
 
 #include "CrossPointSettings.h"
+#include "CrossPointState.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "components/icons/book.h"
 #include "fontIds.h"
+#include "util/BookCacheUtils.h"
 
 namespace {
 constexpr const char* TAG = "HOME";
@@ -140,6 +142,8 @@ void HomeActivity::onEnter() {
 }
 
 void HomeActivity::loop() {
+  if (popup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
+
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Up && currentPage + 1 < pageCount()) {
     showPage(currentPage + 1);
@@ -190,6 +194,19 @@ void HomeActivity::loop() {
     }
   }
 
+  int longX = 0;
+  int longY = 0;
+  if (mappedInput.wasScreenLongPress(longX, longY)) {
+    const int top = listTop();
+    const int count = rowsOnPage();
+    if (longY >= top && longY < top + count * ROW_H) {
+      const int row = (longY - top) / ROW_H;
+      selected = row;
+      showRowMenu(pageStart() + row);
+      return;
+    }
+  }
+
   int row = -1;
   const auto touch = mappedInput.rowTouch(row, listTop(), ROW_H, rowsOnPage(), 0, INT32_MAX, ROW_H);
   if (touch == MappedInputManager::RowTouch::Down) {
@@ -215,13 +232,19 @@ void HomeActivity::loop() {
     buttonNavigator.onPrevious([&step] { step(-1); });
   }
 
+  if (selected >= 0 && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, 700)) {
+    showRowMenu(pageStart() + selected);
+    return;
+  }
+
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && selected >= 0) {
     openItem(pageStart() + selected);
     return;
   }
 
-  // Back is otherwise unused here: reopen the most recent book.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) openLastBook();
+  // Physical Back is otherwise unused here: reopen the most recent book.
+  // Touch Back swipe is a no-op at the root Home screen.
+  if (!mappedInput.wasBackGesture() && mappedInput.wasReleased(MappedInputManager::Button::Back)) openLastBook();
 }
 
 void HomeActivity::openLastBook() {
@@ -242,6 +265,7 @@ bool HomeActivity::ownsStatusBarTap(const int x, const int y) const {
 }
 
 void HomeActivity::render(RenderLock&&) {
+  if (popup.processRender(renderer, mappedInput)) return;
   renderer.clearScreen();
   drawTopBar();
   drawTabs();
@@ -525,6 +549,154 @@ void HomeActivity::showPage(const int page, const int selectRow) {
 void HomeActivity::openItem(const int visibleIndex) {
   if (visibleIndex < 0 || visibleIndex >= static_cast<int>(visible.size())) return;
   activityManager.goToReader(pathOf(items[visible[visibleIndex]]));
+}
+
+void HomeActivity::showRowMenu(const int visibleIndex) {
+  if (visibleIndex < 0 || visibleIndex >= static_cast<int>(visible.size())) return;
+  const int itemIndex = visible[visibleIndex];
+  const Item& item = items[itemIndex];
+  const ReadingEntry* e = entryFor(item);
+  const bool isFinished = e && e->finished;
+  const bool isOpened = e && e->percent >= 0;
+
+  char titleBuf[160];
+  const char* rawTitle = e ? log.title(*e) : "";
+  if (rawTitle[0] == '\0') {
+    displayStem(pathOf(item), titleBuf, sizeof(titleBuf));
+    rawTitle = titleBuf;
+  }
+  lowerCopy(rawTitle, titleBuf, sizeof(titleBuf));
+
+  char opt0[48];
+  char opt1[48];
+  char opt2[48];
+  const char* options[3] = {};
+  int optCount = 0;
+
+  enum class Action : uint8_t { Unread, ToReading, Finished, Cancel };
+  Action actions[3] = {};
+
+  if (isFinished) {
+    lowerCopy(tr(STR_MARK_AS_UNREAD), opt0, sizeof(opt0));
+    lowerCopy(tr(STR_MOVE_TO_READING), opt1, sizeof(opt1));
+    lowerCopy(tr(STR_CANCEL), opt2, sizeof(opt2));
+    options[0] = opt0;
+    actions[0] = Action::Unread;
+    options[1] = opt1;
+    actions[1] = Action::ToReading;
+    options[2] = opt2;
+    actions[2] = Action::Cancel;
+    optCount = 3;
+  } else if (isOpened) {
+    lowerCopy(tr(STR_MARK_AS_UNREAD), opt0, sizeof(opt0));
+    lowerCopy(tr(STR_MARK_AS_FINISHED), opt1, sizeof(opt1));
+    lowerCopy(tr(STR_CANCEL), opt2, sizeof(opt2));
+    options[0] = opt0;
+    actions[0] = Action::Unread;
+    options[1] = opt1;
+    actions[1] = Action::Finished;
+    options[2] = opt2;
+    actions[2] = Action::Cancel;
+    optCount = 3;
+  } else {
+    lowerCopy(tr(STR_MARK_AS_FINISHED), opt0, sizeof(opt0));
+    lowerCopy(tr(STR_CANCEL), opt1, sizeof(opt1));
+    options[0] = opt0;
+    actions[0] = Action::Finished;
+    options[1] = opt1;
+    actions[1] = Action::Cancel;
+    optCount = 2;
+  }
+
+  popup.show(titleBuf, options, optCount, 0, [this, itemIndex, actions, optCount](const int choice) {
+    if (choice < 0 || choice >= optCount) return;
+    switch (actions[choice]) {
+      case Action::Unread:
+        markItemUnread(itemIndex);
+        break;
+      case Action::ToReading:
+        moveItemToReading(itemIndex);
+        break;
+      case Action::Finished:
+        markItemFinished(itemIndex);
+        break;
+      case Action::Cancel:
+        break;
+    }
+  });
+  requestUpdate();
+}
+
+void HomeActivity::markItemUnread(const int itemIndex) {
+  if (itemIndex < 0 || itemIndex >= static_cast<int>(items.size())) return;
+  Item& item = items[itemIndex];
+  const std::string path = pathOf(item);
+
+  clearBookProgress(path);
+  RECENT_BOOKS.removeByPath(path);
+  if (APP_STATE.openEpubPath == path) {
+    APP_STATE.openEpubPath.clear();
+    APP_STATE.saveToFile();
+  }
+
+  {
+    RenderLock lock(*this);
+    if (item.logIndex < 0) item.logIndex = static_cast<int16_t>(log.upsert(path));
+    ReadingEntry& e = log.entries[item.logIndex];
+    e.percent = -1;
+    e.finished = false;
+    e.opened = 0;
+    if (!log.save()) LOG_ERR(TAG, "Failed to save reading log");
+    rebuildVisible();
+    currentPage = std::min(currentPage, pageCount() - 1);
+    selected = -1;
+    fillPageInfo();
+  }
+}
+
+void HomeActivity::moveItemToReading(const int itemIndex) {
+  if (itemIndex < 0 || itemIndex >= static_cast<int>(items.size())) return;
+  Item& item = items[itemIndex];
+  const std::string path = pathOf(item);
+  const ReadingEntry* existing = entryFor(item);
+  const bool wasAtEnd = existing && existing->percent >= 100;
+  if (wasAtEnd) {
+    // Clearing progress.bin prevents reopening straight back onto the end-of-book screen.
+    clearBookProgress(path);
+  }
+
+  {
+    RenderLock lock(*this);
+    if (item.logIndex < 0) item.logIndex = static_cast<int16_t>(log.upsert(path));
+    ReadingEntry& e = log.entries[item.logIndex];
+    e.finished = false;
+    if (e.percent >= 100) e.percent = 0;
+    if (!log.save()) LOG_ERR(TAG, "Failed to save reading log");
+    rebuildVisible();
+    currentPage = std::min(currentPage, pageCount() - 1);
+    selected = -1;
+    fillPageInfo();
+  }
+}
+
+void HomeActivity::markItemFinished(const int itemIndex) {
+  if (itemIndex < 0 || itemIndex >= static_cast<int>(items.size())) return;
+  Item& item = items[itemIndex];
+  const std::string path = pathOf(item);
+
+  {
+    RenderLock lock(*this);
+    if (item.logIndex < 0) item.logIndex = static_cast<int16_t>(log.upsert(path));
+    ReadingEntry& e = log.entries[item.logIndex];
+    e.finished = true;
+    e.percent = 100;
+    e.opened = ++log.seq;
+    if (!log.save()) LOG_ERR(TAG, "Failed to save reading log");
+    rebuildVisible();
+    currentPage = std::min(currentPage, pageCount() - 1);
+    selected = -1;
+    fillPageInfo();
+  }
 }
 
 // Title, author and reading time for the rows about to be shown, looked up

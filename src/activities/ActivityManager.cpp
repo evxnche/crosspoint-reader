@@ -141,10 +141,10 @@ void ActivityManager::loop() {
       pendingAction = PendingAction::None;
 
       if (stackActivities.empty()) {
-        LOG_DBG("ACT", "No more activities on stack, going home");
-        lock.unlock();  // goHome may acquire its own lock
-        goHome();
-        continue;  // Will launch goHome immediately
+        LOG_DBG("ACT", "No more activities on stack, going back");
+        lock.unlock();  // goBack may acquire its own lock
+        goBack();
+        continue;  // Will launch restored activity or goHome immediately
 
       } else {
         currentActivity = std::move(stackActivities.back());
@@ -230,8 +230,24 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   }
 }
 
+void ActivityManager::recordCurrentRoute() {
+  if (!currentActivity) return;
+  auto route = currentActivity->captureNavRoute();
+  if (!route) return;
+  if (!navHistory.empty() && navHistory.back() == *route) return;
+  if (navHistory.size() >= MAX_NAV_HISTORY) {
+    navHistory.erase(navHistory.begin());
+  }
+  navHistory.push_back(std::move(*route));
+}
+
+void ActivityManager::navigateTo(std::unique_ptr<Activity>&& newActivity) {
+  recordCurrentRoute();
+  replaceActivity(std::move(newActivity));
+}
+
 void ActivityManager::goToFileTransfer() {
-  replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));
+  navigateTo(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));
 }
 
 void ActivityManager::goToUsbDrive() {
@@ -247,10 +263,10 @@ void ActivityManager::goToUsbDrive() {
 #endif
 }
 
-void ActivityManager::goToSettings() { replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput)); }
+void ActivityManager::goToSettings() { navigateTo(std::make_unique<SettingsActivity>(renderer, mappedInput)); }
 
 void ActivityManager::goToHighlights() {
-  replaceActivity(std::make_unique<HighlightsActivity>(renderer, mappedInput));
+  navigateTo(std::make_unique<HighlightsActivity>(renderer, mappedInput));
 }
 
 void ActivityManager::goToHomeMore() {
@@ -259,13 +275,13 @@ void ActivityManager::goToHomeMore() {
     LOG_ERR("ACT", "OOM: home more activity");
     return;
   }
-  replaceActivity(std::move(activity));
+  navigateTo(std::move(activity));
 }
 
-void ActivityManager::goToPlan() { replaceActivity(std::make_unique<PlanActivity>(renderer, mappedInput)); }
+void ActivityManager::goToPlan() { navigateTo(std::make_unique<PlanActivity>(renderer, mappedInput)); }
 
 void ActivityManager::goToFileBrowser(std::string path) {
-  replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
+  navigateTo(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
 }
 
 void ActivityManager::goToLibrary(const bool startInSearch) {
@@ -274,23 +290,23 @@ void ActivityManager::goToLibrary(const bool startInSearch) {
     LOG_ERR("ACT", "OOM: library activity");
     return;
   }
-  replaceActivity(std::move(activity));
+  navigateTo(std::move(activity));
 }
 
 void ActivityManager::goToBrowser() {
   const auto& servers = OPDS_STORE.getServers();
   // Skip the server picker when there's only one server configured
   if (servers.size() == 1) {
-    replaceActivity(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, servers[0]));
+    navigateTo(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, servers[0]));
   } else {
-    replaceActivity(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
+    navigateTo(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
   }
 }
 
 void ActivityManager::goToArticleSync() {
   OpdsServer inbox;
   if (!ArticleSyncActivity::findInboxServer(inbox)) return;
-  replaceActivity(std::make_unique<ArticleSyncActivity>(renderer, mappedInput, std::move(inbox)));
+  navigateTo(std::make_unique<ArticleSyncActivity>(renderer, mappedInput, std::move(inbox)));
 }
 
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {
@@ -305,13 +321,13 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
       LOG_ERR("ACT", "OOM: bitmap viewer activity");
       return;
     }
-    replaceActivity(std::move(activity));
+    navigateTo(std::move(activity));
     return;
   }
 
   auto activity = ReaderActivity::create(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
   if (activity) {
-    replaceActivity(std::move(activity));
+    navigateTo(std::move(activity));
   }
 }
 
@@ -320,13 +336,17 @@ void ActivityManager::goToSleep(bool fromTimeout) {
   loop();  // Important: sleep screen must be rendered immediately, the caller will go to sleep right after this returns
 }
 
-void ActivityManager::goToBoot() { replaceActivity(std::make_unique<BootActivity>(renderer, mappedInput)); }
+void ActivityManager::goToBoot() {
+  navHistory.clear();
+  replaceActivity(std::make_unique<BootActivity>(renderer, mappedInput));
+}
 
 void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::Style style) {
   replaceActivity(std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, std::move(message), style));
 }
 
 void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefresh) {
+  navHistory.clear();
   if (initialMenuItem == HomeMenuItem::NONE && currentActivity) {
     const auto& activityName = currentActivity->name;
     if (activityName == "FileBrowser") {
@@ -345,7 +365,72 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
   }
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, cleanInitialRefresh));
 }
-void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
+
+void ActivityManager::goBack(HomeMenuItem fallbackHomeItem) {
+  if (!stackActivities.empty()) {
+    popActivity();
+    return;
+  }
+  if (navHistory.empty()) {
+    goHome(fallbackHomeItem);
+    return;
+  }
+  NavRoute route = std::move(navHistory.back());
+  navHistory.pop_back();
+
+  switch (route.kind) {
+    case NavRoute::Kind::Home:
+      goHome(fallbackHomeItem);
+      return;
+    case NavRoute::Kind::HomeMore: {
+      auto activity = makeUniqueNoThrow<HomeMoreActivity>(renderer, mappedInput, route.selected, route.scrollTop);
+      if (activity) {
+        replaceActivity(std::move(activity));
+        return;
+      }
+      break;
+    }
+    case NavRoute::Kind::Highlights: {
+      HighlightsActivity::InitialState state;
+      state.bookPath = std::move(route.path);
+      state.showingSent = route.flag;
+      state.sentOffset = route.offset;
+      state.selected = route.selected;
+      state.scrollTop = route.scrollTop;
+      replaceActivity(std::make_unique<HighlightsActivity>(renderer, mappedInput, std::move(state)));
+      return;
+    }
+    case NavRoute::Kind::FileBrowser:
+      replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(route.path)));
+      return;
+    case NavRoute::Kind::Library: {
+      auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput, route.flag);
+      if (activity) {
+        replaceActivity(std::move(activity));
+        return;
+      }
+      break;
+    }
+    case NavRoute::Kind::Settings:
+      replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput));
+      return;
+    case NavRoute::Kind::Plan:
+      replaceActivity(std::make_unique<PlanActivity>(renderer, mappedInput));
+      return;
+    case NavRoute::Kind::FileTransfer:
+      replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));
+      return;
+    case NavRoute::Kind::OpdsServerList:
+      replaceActivity(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
+      return;
+  }
+  goHome(fallbackHomeItem);
+}
+
+void ActivityManager::goToCrashReport() {
+  navHistory.clear();
+  replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput));
+}
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   mappedInput.resetHomeButtonInput();

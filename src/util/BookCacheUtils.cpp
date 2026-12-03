@@ -2,10 +2,25 @@
 
 #include <Epub.h>
 #include <FsHelpers.h>
+#include <HalStorage.h>
 #include <Logging.h>
 #include <Pdf.h>
 #include <Txt.h>
 #include <Xtc.h>
+
+namespace {
+void removeProgressFiles(const std::string& cachePath, const bool includeLinks) {
+  if (cachePath.empty()) return;
+  const std::string progressPath = cachePath + "/progress.bin";
+  const std::string tmpPath = cachePath + "/progress.bin.tmp";
+  if (Storage.exists(progressPath.c_str())) Storage.remove(progressPath.c_str());
+  if (Storage.exists(tmpPath.c_str())) Storage.remove(tmpPath.c_str());
+  if (includeLinks) {
+    const std::string linksPath = cachePath + "/links.bin";
+    if (Storage.exists(linksPath.c_str())) Storage.remove(linksPath.c_str());
+  }
+}
+}  // namespace
 
 bool isBookCacheDirectoryName(const char* name) {
   if (!name) {
@@ -28,7 +43,7 @@ void clearBookCache(const std::string& path) {
     Epub(path, "/.crosspoint").clearCache();
   } else if (FsHelpers::hasXtcExtension(path)) {
     Xtc(path, "/.crosspoint").clearCache();
-  } else if (FsHelpers::hasTxtExtension(path)) {
+  } else if (FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path)) {
     Txt(path, "/.crosspoint").clearCache();
   } else if (FsHelpers::hasPdfExtension(path)) {
     // Drops the extracted text too, so the next open re-parses the document.
@@ -37,4 +52,20 @@ void clearBookCache(const std::string& path) {
     return;
   }
   LOG_DBG("BookCache", "Done checking metadata cache for: %s", path.c_str());
+}
+
+void clearBookProgress(const std::string& path) {
+  if (FsHelpers::hasEpubExtension(path)) {
+    removeProgressFiles(Epub(path, "/.crosspoint").getCachePath(), true);
+  } else if (FsHelpers::hasXtcExtension(path)) {
+    removeProgressFiles(Xtc(path, "/.crosspoint").getCachePath(), false);
+  } else if (FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path)) {
+    removeProgressFiles(Txt(path, "/.crosspoint").getCachePath(), false);
+  } else if (FsHelpers::hasPdfExtension(path)) {
+    const Pdf pdf(path, "/.crosspoint");
+    removeProgressFiles(Txt(pdf.getTextPath(), "/.crosspoint").getCachePath(), false);
+  } else {
+    return;
+  }
+  LOG_DBG("BookCache", "Cleared saved progress for: %s", path.c_str());
 }

@@ -82,6 +82,11 @@ inline TouchPageTurn detectTouchPageTurn(const GfxRenderer& renderer, const Mapp
   }
 
   if (SETTINGS.touchReaderControls == CrossPointSettings::TOUCH_READER_SWIPE) {
+    // Left-edge swipe right is reserved for universal Back navigation so
+    // mid-screen horizontal swipes continue to turn pages.
+    if (input.wasBackGesture()) {
+      return result;
+    }
     // Horizontal swipes turn pages; taps remain free for the centered reader-menu
     // zone. A slow swipe never becomes a long-press chapter skip.
     const auto dir = input.wasSwipe();
@@ -228,23 +233,20 @@ struct BackNavCallback {
   void (*fn)(void*);
 };
 
-// Returns true if the back button was consumed (caller should return).
+// Returns true if the back button or left-edge back swipe was consumed (caller should return).
+// Left-edge back swipe: always invokes goBack (pops navigation history / returns to previous screen).
+// Physical Back button:
 // Long press (>= GO_BACK_OR_HOME_MS):
 // - default: go to file browser
-// - with backShortToFileBrowser: go home
+// - with backShortToFileBrowser: go back
 // Short press (< GO_BACK_OR_HOME_MS):
-// - default: go home
+// - default: go back
 // - with backShortToFileBrowser: go to file browser.
 inline bool handleBackNavigation(const MappedInputManager& mappedInput, ActivityManager& activityManager,
-                                 const char* filePath, BackNavCallback goHome) {
-  // The reading surface deliberately has no left-edge swipe-to-exit path: in
-  // swipe page-turn mode a right swipe must page back instead. Home remains
-  // available through the board's dedicated Home gesture/key. Back swipes stay
-  // available in menus and other activities; only this reader-surface handler
-  // ignores them. Physical Back buttons are unaffected: isPressed() is
-  // button-only, and this guard skips just the gesture's own release frame.
+                                 const char* filePath, BackNavCallback goBack) {
   if (mappedInput.wasBackGesture()) {
-    return false;
+    goBack.fn(goBack.ctx);
+    return true;
   }
 
   const bool backTriggered = mappedInput.wasLongPressed(MappedInputManager::Button::Back, GO_BACK_OR_HOME_MS) ||
@@ -255,7 +257,7 @@ inline bool handleBackNavigation(const MappedInputManager& mappedInput, Activity
   if (longPress != SETTINGS.backShortToFileBrowser) {
     activityManager.goToFileBrowser(filePath);
   } else {
-    goHome.fn(goHome.ctx);
+    goBack.fn(goBack.ctx);
   }
   return true;
 }

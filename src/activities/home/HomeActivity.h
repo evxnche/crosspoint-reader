@@ -5,6 +5,7 @@
 
 #include "ReadingLog.h"
 #include "activities/Activity.h"
+#include "components/OptionPopup.h"
 #include "util/ButtonNavigator.h"
 
 struct Rect;
@@ -29,6 +30,7 @@ class HomeActivity final : public Activity {
   void render(RenderLock&&) override;
   bool isHomeActivity() const override { return true; }
   bool ownsStatusBarTap(int x, int y) const override;
+  std::optional<NavRoute> captureNavRoute() const override { return NavRoute{NavRoute::Kind::Home}; }
 
  private:
   enum class Kind : uint8_t { Post, Article, Book, Document };
@@ -53,6 +55,7 @@ class HomeActivity final : public Activity {
   std::vector<uint16_t> visible;  // items shown under the current tabs, in display order
   ReadingLog log;
   ButtonNavigator buttonNavigator;
+  OptionPopup popup;
   int selected = -1;  // row on the current page picked with buttons/touch, -1 = none
   bool firstRenderDone = false;
   const bool cleanInitialRefresh;
@@ -80,6 +83,10 @@ class HomeActivity final : public Activity {
   int rowsOnPage() const;
   void showPage(int page, int selectRow = -1);
   void openItem(int visibleIndex);
+  void showRowMenu(int visibleIndex);
+  void markItemUnread(int itemIndex);
+  void moveItemToReading(int itemIndex);
+  void markItemFinished(int itemIndex);
   const ReadingEntry* entryFor(const Item& item) const;
 
   // Layout

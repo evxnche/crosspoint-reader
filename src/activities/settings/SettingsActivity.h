@@ -231,4 +231,5 @@ class SettingsActivity final : public UiTabListActivity {
   void onEnter() override;
   void onExit() override;
   void render(RenderLock&& lock) override;
+  std::optional<NavRoute> captureNavRoute() const override { return NavRoute{NavRoute::Kind::Settings}; }
 };

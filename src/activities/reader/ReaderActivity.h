@@ -27,6 +27,7 @@ class ReaderActivity : public Activity {
                           std::string bookPath, bool allowFastInitialRefresh);
 
   virtual bool loadBook() = 0;
+  virtual bool shouldRecordSession() const { return true; }
   virtual std::string getBookTitle() const = 0;
   virtual std::string getBookAuthor() const { return ""; }
   virtual std::string getBookThumbBmpPath() const { return ""; }

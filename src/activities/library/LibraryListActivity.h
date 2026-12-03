@@ -36,6 +36,11 @@ class LibraryListActivity final : public UiTabListActivity {
 
   void onEnter() override;
   void onExit() override;
+  std::optional<NavRoute> captureNavRoute() const override {
+    NavRoute route;
+    route.kind = NavRoute::Kind::Library;
+    return route;
+  }
 
  protected:
   // --- UiListActivity / UiTabListActivity contract ---------------------------

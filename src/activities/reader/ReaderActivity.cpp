@@ -78,7 +78,7 @@ void ReaderActivity::onEnter() {
 }
 
 void ReaderActivity::rememberBookOnceRendered() {
-  if (bookRemembered || !pageRendered.load(std::memory_order_acquire)) return;
+  if (!shouldRecordSession() || bookRemembered || !pageRendered.load(std::memory_order_acquire)) return;
   bookRemembered = true;
   APP_STATE.openEpubPath = bookPath;
   APP_STATE.saveToFile();
@@ -89,10 +89,10 @@ void ReaderActivity::onExit() {
   Activity::onExit();
 
   // Home's Reading/Finished lists read this log; only books that actually
-  // rendered a page count as opened.
-  if (bookRemembered) {
-    ReadingLog::recordSession(bookPath, getScreenshotInfo().progressPercent, reachedEnd.load(std::memory_order_acquire),
-                              getBookTitle(), getBookAuthor());
+  // rendered a page (and were not opened as a highlight peek) count as a session.
+  if (bookRemembered && shouldRecordSession()) {
+    const bool atEnd = reachedEnd.load(std::memory_order_acquire) && isAtEndOfBook();
+    ReadingLog::recordSession(bookPath, getScreenshotInfo().progressPercent, atEnd, getBookTitle(), getBookAuthor());
   }
 
   // Keep rebuildable font buffers from pinning the heap between reading sessions.
@@ -112,11 +112,13 @@ void ReaderActivity::onExit() {
 
 bool ReaderActivity::handleBackNavigation() {
   return ReaderUtils::handleBackNavigation(mappedInput, activityManager, bookPath.c_str(),
-                                           {this, [](void* ctx) { static_cast<ReaderActivity*>(ctx)->onGoHome(); }});
+                                           {this, [](void* ctx) { static_cast<ReaderActivity*>(ctx)->onGoBack(); }});
 }
 
 void ReaderActivity::clearEndOfBookOptionsIfNeeded() {
-  if (isAtEndOfBook() || !endOfBookOptionsReady.load(std::memory_order_acquire)) return;
+  if (isAtEndOfBook()) return;
+  reachedEnd.store(false, std::memory_order_release);
+  if (!endOfBookOptionsReady.load(std::memory_order_acquire)) return;
 
   RenderLock lock(*this);
   endOfBookOptionsReady.store(false, std::memory_order_release);
@@ -224,6 +226,7 @@ void ReaderActivity::render(RenderLock&&) {
     return;
   }
 
+  reachedEnd.store(false, std::memory_order_release);
   renderBook();
 }
 
