@@ -10,18 +10,17 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
-// Paged viewer for one dictionary definition. HTML definitions are laid out
-// through the EPUB chapter parser into styled Pages; anything else (plain
-// text, or HTML too damaged to parse) is word-wrapped once on entry and each
-// page renders spans of the original string, so no per-line copies are held.
-class DictionaryDefinitionActivity final : public Activity {
+// Paged viewer for a saved passage or a dictionary entry.
+class PagedTextActivity final : public Activity {
  public:
-  explicit DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string headword,
-                                        std::string definition, bool htmlDefinition = false)
-      : Activity("DictionaryDefinition", renderer, mappedInput),
-        headword(std::move(headword)),
-        definition(std::move(definition)),
-        htmlDefinition(htmlDefinition) {}
+  enum class Content { PlainText, DictionaryText, DictionaryHtml };
+
+  PagedTextActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string title, std::string text,
+                    Content content = Content::PlainText)
+      : Activity("PagedText", renderer, mappedInput),
+        title(std::move(title)),
+        text(std::move(text)),
+        content(content) {}
 
   void onEnter() override;
   void onExit() override;
@@ -29,7 +28,7 @@ class DictionaryDefinitionActivity final : public Activity {
   void render(RenderLock&&) override;
 
  private:
-  // One wrapped display line: a byte span of `definition`. Wrapping keeps
+  // One wrapped display line: a byte span of `text`. Wrapping keeps
   // lines under the screen width, so uint16_t length is ample.
   struct Line {
     uint32_t start;
@@ -48,12 +47,12 @@ class DictionaryDefinitionActivity final : public Activity {
   int measureSpan(int fontId, const char* text, size_t len) const;
   void drawBody(int fontId, int x, int startY) const;
 
-  const std::string headword;
+  const std::string title;
   // Not const: onEnter() normalizes embedded NULs (StarDict multi-type
   // separators) to newlines so C-string APIs see the whole text.
-  std::string definition;
-  const bool htmlDefinition;
-  // Styled path: reader-identical Pages laid out from the HTML definition.
+  std::string text;
+  const Content content;
+  // Styled path: reader-identical Pages laid out from the HTML text.
   // Empty means the plain-text span path below is active.
   std::vector<std::unique_ptr<Page>> pages;
   std::vector<Line> lines;

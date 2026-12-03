@@ -6,9 +6,8 @@
 #include "OpdsServerStore.h"
 #include "activities/Activity.h"
 
-// Downloads every article saved to the Reader Inbox that this device has not
-// fetched before, then returns home: X posts land in /Articles/X and web
-// pages in /Articles/Web, which home lists as Posts and Articles.
+// Fetches saved highlights and new articles from Reader Inbox, then returns home.
+// X posts land in /Articles/X and web pages in /Articles/Web.
 //
 // The inbox is configured as an ordinary OPDS server (its URL ends in
 // /api/opds), so the same entry also browses it in the catalog browser; this
@@ -47,6 +46,7 @@ class ArticleSyncActivity final : public Activity {
 
   void onWifiReady(bool connected);
   void sync();
+  void syncHighlights();
   bool fetchPending(std::vector<Pending>& out);
   bool pollCancel();
   std::string destinationFor(const Pending& article) const;

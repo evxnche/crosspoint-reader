@@ -11,7 +11,7 @@
 #include <cstdlib>
 
 #include "CrossPointSettings.h"
-#include "DictionaryDefinitionActivity.h"
+#include "PagedTextActivity.h"
 #include "components/UITheme.h"
 
 namespace {
@@ -190,9 +190,10 @@ void DictionaryWordSelectActivity::performLookup() {
 
   if (found) {
     popup = Popup::None;
+    const auto content = dict.definitionsAreHtml() ? PagedTextActivity::Content::DictionaryHtml
+                                                   : PagedTextActivity::Content::DictionaryText;
     startActivityForResult(
-        std::make_unique<DictionaryDefinitionActivity>(renderer, mappedInput, std::move(headword),
-                                                       std::move(definition), dict.definitionsAreHtml()),
+        std::make_unique<PagedTextActivity>(renderer, mappedInput, std::move(headword), std::move(definition), content),
         [this](const ActivityResult&) {
           if (directLookup) {
             finish();

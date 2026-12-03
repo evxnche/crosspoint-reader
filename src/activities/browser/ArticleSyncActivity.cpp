@@ -23,6 +23,7 @@
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
 #include "util/BookCacheUtils.h"
+#include "util/ImportedHighlights.h"
 #include "util/StringUtils.h"
 #include "util/UrlUtils.h"
 
@@ -33,6 +34,7 @@ constexpr const char* X_DIR = "/Articles/X";
 constexpr const char* SYNCED_PATH = "/.crosspoint/articles_synced.txt";
 // Every downloaded article's path, one per line, oldest first.
 constexpr const char* ORDER_PATH = "/.crosspoint/articles_order.txt";
+constexpr const char* HIGHLIGHT_FEED_PATH = "/.crosspoint/reader-highlights.part";
 constexpr size_t ORDER_CHUNK = 512;
 constexpr size_t ORDER_LINE_MAX = 256;
 constexpr const char* OPDS_SUFFIX = "/api/opds";
@@ -41,14 +43,13 @@ constexpr size_t MAX_SYNCED = 600;
 constexpr size_t MAX_TITLE_BYTES = 80;
 constexpr unsigned long PROGRESS_MIN_MS = 700;
 
-// The articles list lives beside the OPDS feed: .../api/opds -> .../api/articles.
-std::string articlesUrl(const std::string& opdsUrl) {
+std::string inboxUrl(const std::string& opdsUrl, const char* path) {
   std::string base = opdsUrl;
   const size_t query = base.find('?');
   if (query != std::string::npos) base.resize(query);
   while (!base.empty() && base.back() == '/') base.pop_back();
   base.resize(base.size() - strlen(OPDS_SUFFIX));
-  return base + "/api/articles";
+  return base + path;
 }
 
 bool isInboxUrl(const std::string& url) {
@@ -207,7 +208,7 @@ void ArticleSyncActivity::saveSynced() const {
 
 bool ArticleSyncActivity::fetchPending(std::vector<Pending>& out) {
   std::string body;
-  if (!HttpDownloader::fetchUrl(articlesUrl(server.url), body, server.username, server.password,
+  if (!HttpDownloader::fetchUrl(inboxUrl(server.url, "/api/articles"), body, server.username, server.password,
                                 [this] { return pollCancel(); })) {
     LOG_ERR(TAG, "Fetching the article list failed");
     return false;
@@ -263,12 +264,54 @@ std::string ArticleSyncActivity::destinationFor(const Pending& article) const {
   return path;
 }
 
+void ArticleSyncActivity::syncHighlights() {
+  if (!Storage.ensureDirectoryExists("/.crosspoint")) return;
+  if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
+      ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
+    LOG_ERR(TAG, "Low heap while checking for highlights");
+    return;
+  }
+
+  bool tooLarge = false;
+  const auto result = HttpDownloader::downloadToFile(
+      inboxUrl(server.url, "/api/highlights"), HIGHLIGHT_FEED_PATH,
+      [&tooLarge](const size_t received, const size_t totalBytes) {
+        tooLarge = std::max(received, totalBytes) > ImportedHighlights::MAX_FEED_BYTES;
+      },
+      &cancel, server.username, server.password, false, [this, &tooLarge] { return tooLarge || pollCancel(); });
+  if (tooLarge) {
+    LOG_ERR(TAG, "Highlight feed exceeds size limit");
+    // A whole response can be returned in one callback before cancellation is checked again.
+    if (result == HttpDownloader::OK) Storage.remove(HIGHLIGHT_FEED_PATH);
+    return;
+  }
+  // An older inbox can lack the highlights route. Article sync still works with it.
+  if (result != HttpDownloader::OK) return;
+
+  ScopedCleanup cleanup{[] { Storage.remove(HIGHLIGHT_FEED_PATH); }};
+  if (!ImportedHighlights::importFeed(HIGHLIGHT_FEED_PATH, [this] { return pollCancel(); }) && !cancel) {
+    LOG_ERR(TAG, "Highlight feed was not fully imported");
+  }
+}
+
 void ArticleSyncActivity::sync() {
   {
     RenderLock lock(*this);
     state = State::Working;
-    statusLine = tr(STR_ARTICLES_CHECKING);
+    statusLine = tr(STR_HIGHLIGHTS_CHECKING);
     total = current = 0;
+    if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+  }
+  requestUpdate(true);
+  syncHighlights();
+  if (cancel) {
+    finish();
+    return;
+  }
+
+  {
+    RenderLock lock(*this);
+    statusLine = tr(STR_ARTICLES_CHECKING);
   }
   requestUpdate(true);
 
@@ -377,7 +420,7 @@ void ArticleSyncActivity::render(RenderLock&&) {
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID) + 6;
 
   renderer.clearScreen();
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_ARTICLES), nullptr);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_HOME_GET_NEW), nullptr);
   int y = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing + lineHeight;
 
   char buf[96];

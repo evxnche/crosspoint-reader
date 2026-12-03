@@ -1,4 +1,4 @@
-#include "DictionaryDefinitionActivity.h"
+#include "PagedTextActivity.h"
 
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
@@ -23,7 +23,7 @@ constexpr size_t MAX_LINE_BYTES = 191;
 // Body text left/right inset, matching the reader's default feel.
 constexpr int SIDE_PADDING = 20;
 
-// Styled-path ceiling: the laid-out Pages keep the whole definition resident
+// Styled-path ceiling: the laid-out Pages keep the whole text resident
 // (TextBlock arenas ≈ text + ~7 bytes/word plus per-line objects), roughly
 // doubling the string's footprint while this activity is stacked over the
 // reader and word-select. Bigger definitions take the span-based plain-text
@@ -32,26 +32,27 @@ constexpr size_t MAX_STYLED_HTML_BYTES = 16 * 1024;
 
 }  // namespace
 
-void DictionaryDefinitionActivity::onEnter() {
+void PagedTextActivity::onEnter() {
   Activity::onEnter();
   // Normalize StarDict multi-type separators so the wrap loop and the
-  // C-string font APIs below both see the whole definition.
-  std::replace(definition.begin(), definition.end(), '\0', '\n');
-  if (!(htmlDefinition && definition.size() <= MAX_STYLED_HTML_BYTES && layoutHtmlPages())) {
-    definition = htmlToPlainText(definition);
+  // C-string font APIs below both see the whole text.
+  std::replace(text.begin(), text.end(), '\0', '\n');
+  const bool laidOut = content == Content::DictionaryHtml && text.size() <= MAX_STYLED_HTML_BYTES && layoutHtmlPages();
+  if (!laidOut) {
+    if (content != Content::PlainText) text = htmlToPlainText(text);
     wrapText();
   }
   requestUpdate();
 }
 
-void DictionaryDefinitionActivity::onExit() {
+void PagedTextActivity::onExit() {
   Activity::onExit();
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
   }
 }
 
-DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() const {
+PagedTextActivity::BodyArea PagedTextActivity::bodyArea() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto orientation = renderer.getOrientation();
   const bool isLandscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
@@ -64,24 +65,24 @@ DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() 
           renderer.getScreenHeight() - topArea - bottomArea};
 }
 
-// Styled path: lay the HTML definition out through the EPUB chapter parser
-// into reader-identical Pages. Frees `definition` on success (the page arenas
+// Styled path: lay the HTML text out through the EPUB chapter parser
+// into reader-identical Pages. Frees `text` on success (the page arenas
 // own the text); any failure leaves state untouched for the plain-text path.
-bool DictionaryDefinitionActivity::layoutHtmlPages() {
+bool PagedTextActivity::layoutHtmlPages() {
   const BodyArea body = bodyArea();
   if (body.width <= 0 || body.height <= 0) return false;
-  if (!buildDictionaryHtmlPages(renderer, definition, static_cast<uint16_t>(body.width),
-                                static_cast<uint16_t>(body.height), pages)) {
+  if (!buildDictionaryHtmlPages(renderer, text, static_cast<uint16_t>(body.width), static_cast<uint16_t>(body.height),
+                                pages)) {
     return false;
   }
-  definition.clear();
-  definition.shrink_to_fit();
+  text.clear();
+  text.shrink_to_fit();
   totalPages = static_cast<int>(pages.size());
   currentPage = 0;
   return true;
 }
 
-int DictionaryDefinitionActivity::measureSpan(const int fontId, const char* text, size_t len) const {
+int PagedTextActivity::measureSpan(const int fontId, const char* text, size_t len) const {
   char buf[MAX_LINE_BYTES + 1];
   len = std::min(len, MAX_LINE_BYTES);
   memcpy(buf, text, len);
@@ -89,19 +90,19 @@ int DictionaryDefinitionActivity::measureSpan(const int fontId, const char* text
   return renderer.getTextAdvanceX(fontId, buf, EpdFontFamily::REGULAR);
 }
 
-// Greedy word-wrap of `definition` into byte spans. '\n' breaks lines (blank
+// Greedy word-wrap of `text` into byte spans. '\n' breaks lines (blank
 // lines survive as paragraph spacing; NULs from multi-type StarDict entries
 // were normalized to newlines in onEnter); '\r' is dropped by treating it as
 // a space at a token edge.
-void DictionaryDefinitionActivity::wrapText() {
+void PagedTextActivity::wrapText() {
   lines.clear();
-  lines.reserve(definition.size() / 32 + 8);
+  lines.reserve(text.size() / 32 + 8);
 
   const int fontId = SETTINGS.getReaderFontId();
-  // SD-card fonts: merge every definition codepoint into the persistent
+  // SD-card fonts: merge every text codepoint into the persistent
   // advance table up front. Otherwise each unseen codepoint measured below
   // falls back to an on-demand glyph load from SD (8-slot overflow ring).
-  renderer.ensureSdCardFontReady(fontId, definition.c_str(), 0x01 /* REGULAR */);
+  renderer.ensureSdCardFontReady(fontId, text.c_str(), 0x01 /* REGULAR */);
 
   const BodyArea body = bodyArea();
   const int maxWidth = body.width;
@@ -109,8 +110,8 @@ void DictionaryDefinitionActivity::wrapText() {
   const int lineHeight = renderer.getLineHeight(fontId);
   linesPerPage = std::max(1, body.height / lineHeight);
 
-  const char* text = definition.c_str();
-  const uint32_t n = static_cast<uint32_t>(definition.size());
+  const char* bytes = text.c_str();
+  const uint32_t n = static_cast<uint32_t>(text.size());
   uint32_t lineStart = 0;
   uint32_t lineEnd = 0;  // one past the last token byte on the current line
   int lineWidth = 0;
@@ -124,7 +125,7 @@ void DictionaryDefinitionActivity::wrapText() {
 
   uint32_t i = 0;
   while (i < n) {
-    const char c = text[i];
+    const char c = bytes[i];
     if (c == '\n' || c == '\0') {
       flushLine(i + 1);
       i++;
@@ -137,7 +138,7 @@ void DictionaryDefinitionActivity::wrapText() {
 
     // Token: run of non-whitespace bytes, capped at the measure buffer.
     const uint32_t tokenStart = i;
-    while (i < n && text[i] != ' ' && text[i] != '\t' && text[i] != '\r' && text[i] != '\n' && text[i] != '\0' &&
+    while (i < n && bytes[i] != ' ' && bytes[i] != '\t' && bytes[i] != '\r' && bytes[i] != '\n' && bytes[i] != '\0' &&
            i - tokenStart < MAX_LINE_BYTES) {
       i++;
     }
@@ -145,16 +146,16 @@ void DictionaryDefinitionActivity::wrapText() {
     // complete codepoint so measure/draw never see a partial sequence. A
     // natural stop lands on whitespace or the terminating NUL, never on a
     // continuation byte, so this is a no-op there.
-    while (i - tokenStart > 1 && (text[i] & 0xC0) == 0x80) i--;
+    while (i - tokenStart > 1 && (bytes[i] & 0xC0) == 0x80) i--;
     const uint32_t tokenLen = i - tokenStart;
-    const int tokenWidth = measureSpan(fontId, text + tokenStart, tokenLen);
+    const int tokenWidth = measureSpan(fontId, bytes + tokenStart, tokenLen);
 
     if (lineEnd == lineStart) {
       lineStart = tokenStart;
       lineEnd = tokenStart + tokenLen;
       lineWidth = tokenWidth;
     } else if (lineWidth + spaceWidth + tokenWidth <= maxWidth &&
-               tokenStart + tokenLen - lineStart <= UINT16_MAX) {  // span len must fit Line::len
+               tokenStart + tokenLen - lineStart <= MAX_LINE_BYTES) {
       lineEnd = tokenStart + tokenLen;
       lineWidth += spaceWidth + tokenWidth;
     } else {
@@ -170,8 +171,8 @@ void DictionaryDefinitionActivity::wrapText() {
       const uint32_t len = lineEnd - lineStart;
       uint32_t lastFit = 0;
       for (uint32_t f = 1; f <= len; f++) {
-        if (f == len || (text[lineStart + f] & 0xC0) != 0x80) {  // codepoint boundary
-          if (measureSpan(fontId, text + lineStart, f) > maxWidth) break;
+        if (f == len || (bytes[lineStart + f] & 0xC0) != 0x80) {  // codepoint boundary
+          if (measureSpan(fontId, bytes + lineStart, f) > maxWidth) break;
           lastFit = f;
         }
       }
@@ -179,13 +180,13 @@ void DictionaryDefinitionActivity::wrapText() {
         // Even a single over-wide glyph must make progress; consume its whole
         // UTF-8 sequence rather than splitting it into invalid fragments.
         lastFit = 1;
-        while (lastFit < len && (text[lineStart + lastFit] & 0xC0) == 0x80) lastFit++;
+        while (lastFit < len && (bytes[lineStart + lastFit] & 0xC0) == 0x80) lastFit++;
       }
       const uint32_t rest = lineStart + lastFit;
       lineEnd = rest;
       flushLine(rest);
       lineEnd = rest + (len - lastFit);
-      lineWidth = measureSpan(fontId, text + lineStart, lineEnd - lineStart);
+      lineWidth = measureSpan(fontId, bytes + lineStart, lineEnd - lineStart);
     }
   }
   if (lineEnd > lineStart) flushLine(n);
@@ -197,8 +198,9 @@ void DictionaryDefinitionActivity::wrapText() {
   currentPage = 0;
 }
 
-void DictionaryDefinitionActivity::loop() {
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+void PagedTextActivity::loop() {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+      (content == Content::PlainText && mappedInput.wasBackGesture())) {
     finish();
     return;
   }
@@ -239,7 +241,7 @@ void DictionaryDefinitionActivity::loop() {
 // otherwise the wrapped line spans (copied into a stack buffer for NUL
 // termination). Called twice per render: once in font-cache scan mode, once
 // for the real paint.
-void DictionaryDefinitionActivity::drawBody(const int fontId, const int x, const int startY) const {
+void PagedTextActivity::drawBody(const int fontId, const int x, const int startY) const {
   if (!pages.empty()) {
     pages[currentPage]->render(renderer, fontId, x, startY);
     return;
@@ -251,13 +253,13 @@ void DictionaryDefinitionActivity::drawBody(const int fontId, const int x, const
   for (int i = firstLine; i < lastLine; i++) {
     if (lines[i].len == 0) continue;
     const size_t len = std::min(static_cast<size_t>(lines[i].len), MAX_LINE_BYTES);
-    memcpy(buf, definition.c_str() + lines[i].start, len);
+    memcpy(buf, text.c_str() + lines[i].start, len);
     buf[len] = '\0';
     renderer.drawText(fontId, x, startY + (i - firstLine) * lineHeight, buf);
   }
 }
 
-void DictionaryDefinitionActivity::render(RenderLock&&) {
+void PagedTextActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -270,9 +272,9 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   const int contentWidth = renderer.getScreenWidth() - hintGutterWidth;
   const int contentY = isInverted ? metrics.buttonHintsHeight : 0;
 
-  // Header: matched headword left, page counter right.
+  // Header: title left, page counter right.
   const int headerY = contentY + metrics.topPadding + 10;
-  renderer.drawText(UI_12_FONT_ID, contentX + SIDE_PADDING, headerY, headword.c_str(), true, EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, contentX + SIDE_PADDING, headerY, title.c_str(), true, EpdFontFamily::BOLD);
   if (totalPages > 1) {
     char counter[16];
     snprintf(counter, sizeof(counter), "%d/%d", currentPage + 1, totalPages);

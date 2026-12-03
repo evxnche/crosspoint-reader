@@ -7,10 +7,10 @@
 #include "activities/UiListActivity.h"
 #include "components/OptionPopup.h"
 #include "util/HighlightFile.h"
+#include "util/ImportedHighlights.h"
 
-// Home > Highlights. First level lists every book that has highlights; opening
-// one lists its highlights in reading order. Tapping a highlight opens the book
-// at that passage; holding it offers to delete it.
+// Home > Highlights. Book highlights open at their position in the EPUB.
+// Sent highlights open as paged passages.
 class HighlightsActivity final : public UiListActivity {
  public:
   HighlightsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -31,12 +31,19 @@ class HighlightsActivity final : public UiListActivity {
 
   void loadBooks();
   void openBook(int bookIndex);
+  void openSent(size_t offset, int selection = 0);
+  int sentIndex(int row) const;
   void rebuildRows();
   void confirmDelete(int index);
 
   std::vector<HighlightFile::BookSummary> books;
   int openBookIndex = -1;  // -1: the book list is showing
   std::vector<HighlightEntry> highlights;
+  std::vector<ImportedHighlights::Summary> sent;
+  size_t sentOffset = 0;
+  bool hasSent = false;
+  bool showingSent = false;
+  bool hasOlderSent = false;
 
   std::vector<std::string> labels;
   std::vector<std::string> subtitles;
