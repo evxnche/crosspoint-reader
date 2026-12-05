@@ -7,7 +7,7 @@
 // within its spine item (TextBlock::wordVisibleOffset), so it survives font,
 // margin and orientation changes.
 struct HighlightEntry {
-  static constexpr std::size_t MAX_TEXT_BYTES = 600;
+  static constexpr std::size_t MAX_TEXT_BYTES = 2048;
 
   uint16_t spineIndex = 0;
   uint32_t start = 0;  // offset of the first highlighted word

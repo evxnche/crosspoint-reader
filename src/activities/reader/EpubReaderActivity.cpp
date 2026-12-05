@@ -362,16 +362,41 @@ bool EpubReaderActivity::startTextSelection() {
   if (!mappedInput.wasScreenHoldStart(x, y)) return false;
   // The selection screen draws over the page already in the framebuffer.
   if (!section || pageBufferStale || showBookmarkMessage || showDictionaryMessage) return false;
-  auto page = section->loadPage(section->currentPage);
-  if (!page) return false;
+  const int startPage = section->currentPage;
+  constexpr int SELECTION_PAGE_WINDOW = 3;
+  std::vector<std::unique_ptr<Page>> pages;
+  pages.reserve(SELECTION_PAGE_WINDOW);
+  for (int offset = 0; offset < SELECTION_PAGE_WINDOW && startPage + offset < static_cast<int>(section->pageCount);
+       offset++) {
+    auto page = section->loadPage(startPage + offset);
+    if (!page) break;
+    pages.push_back(std::move(page));
+  }
+  if (pages.empty()) return false;
 
   automaticPageTurnActive = false;
   const float progress = static_cast<float>(bookPercentFor(chapterPosition())) / 100.0f;
   startActivityForResult(
-      std::make_unique<TextSelectionActivity>(renderer, mappedInput, std::move(page), currentPageLinkMarginLeft,
+      std::make_unique<TextSelectionActivity>(renderer, mappedInput, std::move(pages), currentPageLinkMarginLeft,
                                               currentPageLinkMarginTop, x, y, epub->getPath(), epub->getTitle(),
                                               static_cast<uint16_t>(currentSpineIndex), progress, highlights),
-      [this](const ActivityResult&) { requestUpdate(); });
+      [this, startPage](const ActivityResult& result) {
+        if (!result.isCancelled) {
+          if (const auto* pageResult = std::get_if<PageResult>(&result.data)) {
+            const int targetPage = startPage + static_cast<int>(pageResult->page);
+            if (section && pageResult->page > 0 && targetPage < static_cast<int>(section->pageCount)) {
+              {
+                RenderLock lock;
+                clearDeferredReposition();
+              }
+              section->currentPage = targetPage;
+              currentPageVisibleOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(targetPage));
+              lastPageTurnTime = millis();
+            }
+          }
+        }
+        requestUpdate();
+      });
   return true;
 }
 

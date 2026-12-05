@@ -1,5 +1,7 @@
 #include "TextSelectionActivity.h"
 
+#include <Arduino.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Memory.h>
@@ -12,6 +14,7 @@
 #include "CrossPointSettings.h"
 #include "DictionaryWordSelectActivity.h"
 #include "ReaderUtils.h"
+#include "activities/ActivityResult.h"
 #include "components/UITheme.h"
 #include "util/HighlightFile.h"
 
@@ -29,10 +32,43 @@ uint32_t countCodepoints(const char* text) {
 
 void TextSelectionActivity::onEnter() {
   Activity::onEnter();
+  if (pages.empty() || !pages[0]) {
+    done = true;
+    finish();
+    return;
+  }
+
   fontId = SETTINGS.getReaderFontId();
   lineHeight = renderer.getLineHeight(fontId);
-  PageHighlights::collectWords(*page, marginLeft, marginTop, renderer.getFontAscenderSize(fontId), words);
-  PageHighlights::measureWords(renderer, fontId, words);
+  const int ascender = renderer.getFontAscenderSize(fontId);
+
+  words.clear();
+  wordPage.clear();
+  pageSlices.clear();
+  pageSlices.reserve(pages.size());
+
+  std::vector<PageHighlights::Word> pageWords;
+  for (size_t p = 0; p < pages.size(); p++) {
+    PageSlice slice;
+    slice.wordStart = static_cast<int>(words.size());
+    if (pages[p]) {
+      PageHighlights::collectWords(*pages[p], marginLeft, marginTop, ascender, pageWords);
+      for (const auto& word : pageWords) {
+        const int idx = static_cast<int>(words.size());
+        if (word.selectable) {
+          if (slice.firstSelectable < 0) slice.firstSelectable = idx;
+          slice.lastSelectable = idx;
+        }
+        words.push_back(word);
+        wordPage.push_back(static_cast<uint8_t>(p));
+      }
+    }
+    slice.wordEnd = static_cast<int>(words.size());
+    pageSlices.push_back(slice);
+  }
+
+  currentPageIndex = 0;
+  ensurePageMeasured(0);
 
   anchor = wordNear(touchX, touchY);
   if (anchor < 0) {
@@ -42,11 +78,12 @@ void TextSelectionActivity::onEnter() {
     return;
   }
   focus = anchor;
+  edgeTracker.reset(touchX, touchY);
 
   {
     RenderLock lock(*this);
     cleanFrameSize = renderer.getBufferSize();
-    // A failed copy only costs shrinking: the selection can still grow.
+    // A failed copy falls back to re-rendering the current page on repaint.
     cleanFrame = makeUniqueNoThrow<uint8_t[]>(cleanFrameSize);
     if (cleanFrame) {
       memcpy(cleanFrame.get(), renderer.getFrameBuffer(), cleanFrameSize);
@@ -57,14 +94,89 @@ void TextSelectionActivity::onEnter() {
   requestUpdate();
 }
 
-// Nearest selectable word to (x, y): the row whose line box is vertically
-// closest, then the word on it horizontally closest. -1 when the point is more
-// than a line away from all text (only matters for the initial press; a drag
-// past the last line clamps to it).
+void TextSelectionActivity::ensurePageMeasured(const int pageIndex) {
+  if (pageIndex < 0 || pageIndex >= static_cast<int>(pageSlices.size())) return;
+  auto& slice = pageSlices[pageIndex];
+  if (slice.measured) return;
+  if (slice.wordEnd > slice.wordStart) {
+    std::vector<bool> marked(words.size(), false);
+    for (int i = slice.wordStart; i < slice.wordEnd; i++) marked[i] = true;
+    PageHighlights::measureWords(renderer, fontId, words, marked);
+  }
+  slice.measured = true;
+}
+
+int TextSelectionActivity::findSelectablePage(const int fromPage, const int dir) const {
+  for (int p = fromPage + dir; p >= 0 && p < static_cast<int>(pageSlices.size()); p += dir) {
+    if (pageSlices[p].firstSelectable >= 0) return p;
+  }
+  return -1;
+}
+
+TextSelectionEdgeTracker::PageBounds TextSelectionActivity::currentPageBounds() const {
+  TextSelectionEdgeTracker::PageBounds bounds;
+  bounds.screenHeight = renderer.getScreenHeight();
+  bounds.canFlipNext = findSelectablePage(currentPageIndex, 1) >= 0;
+  bounds.canFlipPrev = findSelectablePage(currentPageIndex, -1) >= 0;
+  const auto& slice = pageSlices[currentPageIndex];
+  if (slice.firstSelectable >= 0 && slice.lastSelectable >= 0) {
+    bounds.firstWordY = words[slice.firstSelectable].y;
+    bounds.lastWordY = words[slice.lastSelectable].y;
+    bounds.lastWordBottom = bounds.lastWordY + lineHeight;
+    bounds.onFirstWord = focus == slice.firstSelectable;
+    bounds.onLastWord = focus == slice.lastSelectable;
+  }
+  return bounds;
+}
+
+void TextSelectionActivity::flipToPage(const int targetPage, const TextSelectionEdgeTracker::FlipAction action,
+                                       const int x, const int y) {
+  {
+    RenderLock lock(*this);
+    ensurePageMeasured(targetPage);
+    currentPageIndex = targetPage;
+    const auto& slice = pageSlices[targetPage];
+    focus = action == TextSelectionEdgeTracker::FlipAction::NextPage ? slice.firstSelectable : slice.lastSelectable;
+    moved = true;
+    pageDirty = true;
+  }
+  edgeTracker.noteFlipped(action, x, y);
+  requestUpdate();
+}
+
+void TextSelectionActivity::renderCleanPage(const int pageIndex) {
+  if (pageIndex < 0 || pageIndex >= static_cast<int>(pages.size()) || !pages[pageIndex]) return;
+
+  struct PxcSlotGuard {
+    ~PxcSlotGuard() { ImageBlock::releaseRenderCache(); }
+  } pxcSlotGuard;
+
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    auto scope = fcm->createPrewarmScope();
+    pages[pageIndex]->render(renderer, fontId, marginLeft, marginTop);
+    scope.endScanAndPrewarm();
+  }
+
+  renderer.clearScreen();
+  pages[pageIndex]->render(renderer, fontId, marginLeft, marginTop);
+  PageHighlights::shadePage(renderer, *pages[pageIndex], fontId, marginLeft, marginTop, spineIndex, highlights);
+
+  if (cleanFrame) {
+    memcpy(cleanFrame.get(), renderer.getFrameBuffer(), cleanFrameSize);
+  }
+  pageDirty = false;
+}
+
+// Nearest selectable word on `currentPageIndex` to (x, y): the row whose line
+// box is vertically closest, then the word on it horizontally closest. -1 when
+// the point is more than a line away from all text (only matters for the
+// initial press; a drag past the last line clamps to it).
 int TextSelectionActivity::wordNear(const int x, const int y) const {
+  const auto& slice = pageSlices[currentPageIndex];
   int bestRowDistance = INT_MAX;
   int bestRow = -1;
-  for (const auto& word : words) {
+  for (int i = slice.wordStart; i < slice.wordEnd; i++) {
+    const auto& word = words[i];
     if (!word.selectable) continue;
     const int distance = y < word.y ? word.y - y : (y >= word.y + lineHeight ? y - (word.y + lineHeight) + 1 : 0);
     if (distance < bestRowDistance) {
@@ -76,7 +188,7 @@ int TextSelectionActivity::wordNear(const int x, const int y) const {
 
   int best = -1;
   int bestDistance = INT_MAX;
-  for (int i = 0; i < static_cast<int>(words.size()); i++) {
+  for (int i = slice.wordStart; i < slice.wordEnd; i++) {
     const auto& word = words[i];
     if (!word.selectable || word.row != bestRow) continue;
     const int distance = x < word.x ? word.x - x : (x >= word.x + word.width ? x - (word.x + word.width) + 1 : 0);
@@ -102,11 +214,28 @@ void TextSelectionActivity::loop() {
   int x = 0;
   int y = 0;
   if (mappedInput.isScreenTouchHeld(x, y)) {
-    const int hit = wordNear(x, y);
-    if (hit >= 0 && hit != focus) {
-      focus = hit;
-      moved = true;
-      requestUpdate();
+    const auto boundsBefore = currentPageBounds();
+    if (edgeTracker.updateTouch(x, y, boundsBefore)) {
+      const int hit = wordNear(x, y);
+      if (hit >= 0 && hit != focus) {
+        {
+          RenderLock lock(*this);
+          focus = hit;
+          moved = true;
+        }
+        edgeTracker.markDragged();
+        requestUpdate();
+      }
+    }
+
+    const auto boundsAfter = currentPageBounds();
+    const auto action = edgeTracker.checkFlip(y, millis(), boundsAfter);
+    if (action != TextSelectionEdgeTracker::FlipAction::None) {
+      const int dir = action == TextSelectionEdgeTracker::FlipAction::NextPage ? 1 : -1;
+      const int targetPage = findSelectablePage(currentPageIndex, dir);
+      if (targetPage >= 0) {
+        flipToPage(targetPage, action, x, y);
+      }
     }
     return;
   }
@@ -122,6 +251,7 @@ void TextSelectionActivity::commit() {
   }
   saveHighlight();
   done = true;
+  setResult(PageResult{static_cast<uint32_t>(currentPageIndex)});
   finish();
 }
 
@@ -136,9 +266,11 @@ void TextSelectionActivity::lookUpAnchor() {
   const int centerX = word.x + word.width / 2;
   const int centerY = word.y + lineHeight / 2;
   done = true;
-  // The page moves to the lookup screen; `words` keeps only geometry that is
-  // still valid for a repaint, never its text.
-  startActivityForResult(std::make_unique<DictionaryWordSelectActivity>(renderer, mappedInput, std::move(page),
+  // Move only the current page to the lookup screen and release any preloaded
+  // follow-on pages so dictionary lookup/indexing gets full heap headroom.
+  auto lookupPage = std::move(pages[0]);
+  pages.clear();
+  startActivityForResult(std::make_unique<DictionaryWordSelectActivity>(renderer, mappedInput, std::move(lookupPage),
                                                                         marginLeft, marginTop, centerX, centerY),
                          [](const ActivityResult&) { finish(); });
 }
@@ -152,14 +284,15 @@ void TextSelectionActivity::saveHighlight() {
   entry.start = words[lo].offset;
   entry.end = words[hi].offset + std::max<uint32_t>(1, countCodepoints(words[hi].text));
   entry.percentage = bookProgress;
-  entry.text.reserve(256);
+  entry.text.reserve(std::min<size_t>(HighlightEntry::MAX_TEXT_BYTES, 512));
   for (int i = lo; i <= hi; i++) {
     if (i > lo) {
       const auto& prev = words[i - 1];
       const size_t prevLen = strlen(prev.text);
-      const bool hyphenBreak = words[i].row != prev.row && prevLen > 0 && prev.text[prevLen - 1] == '-';
+      const bool samePage = wordPage[i] == wordPage[i - 1];
+      const bool hyphenBreak = (!samePage || words[i].row != prev.row) && prevLen > 0 && prev.text[prevLen - 1] == '-';
       // Touching words were glued in the source (punctuation, split tokens).
-      const bool glued = words[i].row == prev.row && words[i].x <= prev.x + prev.width + 1;
+      const bool glued = samePage && words[i].row == prev.row && words[i].x <= prev.x + prev.width + 1;
       if (!hyphenBreak && !glued) entry.text.push_back(' ');
     }
     entry.text.append(words[i].text);
@@ -174,22 +307,32 @@ void TextSelectionActivity::saveHighlight() {
 }
 
 void TextSelectionActivity::render(RenderLock&&) {
-  if (cleanFrame) {
-    memcpy(renderer.getFrameBuffer(), cleanFrame.get(), cleanFrameSize);
-  }
-
   if (showNoDictionary) {
+    if (cleanFrame) {
+      memcpy(renderer.getFrameBuffer(), cleanFrame.get(), cleanFrameSize);
+    }
     // drawPopup refreshes the display itself.
     GUI.drawPopup(renderer, tr(STR_DICT_NO_DICT_SET));
     return;
   }
 
+  if (pageDirty || !cleanFrame) {
+    renderCleanPage(currentPageIndex);
+  } else {
+    memcpy(renderer.getFrameBuffer(), cleanFrame.get(), cleanFrameSize);
+  }
+
   if (anchor >= 0 && focus >= 0 && !words.empty()) {
     const int lo = std::min(anchor, focus);
     const int hi = std::max(anchor, focus);
-    std::vector<bool> marked(words.size(), false);
-    for (int i = lo; i <= hi; i++) marked[i] = true;
-    PageHighlights::shadeMarked(renderer, words, marked, lineHeight);
+    const auto& slice = pageSlices[currentPageIndex];
+    const int pageLo = std::max(lo, slice.wordStart);
+    const int pageHi = std::min(hi, slice.wordEnd - 1);
+    if (pageLo <= pageHi) {
+      std::vector<bool> marked(words.size(), false);
+      for (int i = pageLo; i <= pageHi; i++) marked[i] = true;
+      PageHighlights::shadeMarked(renderer, words, marked, lineHeight);
+    }
   }
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }

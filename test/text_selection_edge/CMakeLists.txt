@@ -1,0 +1,3 @@
+add_executable(TextSelectionEdgeTest TextSelectionEdgeTest.cpp)
+target_link_libraries(TextSelectionEdgeTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(TextSelectionEdgeTest)
