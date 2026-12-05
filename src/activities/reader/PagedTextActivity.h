@@ -10,7 +10,9 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
-// Paged viewer for a saved passage or a dictionary entry.
+// Paged viewer for a saved passage or a dictionary entry. Tapping a
+// cross-reference in a styled dictionary entry finishes with a
+// DictionaryLinkResult naming the linked word.
 class PagedTextActivity final : public Activity {
  public:
   enum class Content { PlainText, DictionaryText, DictionaryHtml };
@@ -41,7 +43,15 @@ class PagedTextActivity final : public Activity {
     int height;
   };
 
+  // Screen position of the body's top-left corner.
+  struct BodyOrigin {
+    int x;
+    int y;
+  };
+
   BodyArea bodyArea() const;
+  BodyOrigin bodyOrigin() const;
+  bool dictionaryLinkAt(int x, int y, std::string& wordOut) const;
   bool layoutHtmlPages();
   void wrapText();
   int measureSpan(int fontId, const char* text, size_t len) const;

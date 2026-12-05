@@ -163,7 +163,7 @@ void DictionaryWordSelectActivity::moveVertical(const int direction) {
   }
 }
 
-void DictionaryWordSelectActivity::performLookup() {
+void DictionaryWordSelectActivity::performLookup(const char* word) {
   popup = Popup::Busy;
   if (!dictOpenAttempted) {
     dictOpenAttempted = true;
@@ -186,21 +186,16 @@ void DictionaryWordSelectActivity::performLookup() {
   std::string definition;
   std::string headword;
   Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
-  const bool found = ok && dict.lookup(words[selected].text, definition, headword, &result);
+  const bool found = ok && dict.lookup(word, definition, headword, &result);
 
   if (found) {
     popup = Popup::None;
+    shownHeadword = headword;
     const auto content = dict.definitionsAreHtml() ? PagedTextActivity::Content::DictionaryHtml
                                                    : PagedTextActivity::Content::DictionaryText;
     startActivityForResult(
         std::make_unique<PagedTextActivity>(renderer, mappedInput, std::move(headword), std::move(definition), content),
-        [this](const ActivityResult&) {
-          if (directLookup) {
-            finish();
-          } else {
-            requestUpdate();
-          }
-        });
+        [this](const ActivityResult& closed) { onDefinitionClosed(closed); });
     return;
   }
   // Name the failure: a genuine miss is "Not found"; a word that WAS found but
@@ -247,21 +242,54 @@ void DictionaryWordSelectActivity::performLookup() {
   requestUpdate();
 }
 
+// A followed link is looked up next, the open headword saved for Back.
+// The lookup runs on the next loop pass: it waits on a render, which a
+// result handler must not do.
+void DictionaryWordSelectActivity::onDefinitionClosed(const ActivityResult& closed) {
+  if (const auto* link = std::get_if<DictionaryLinkResult>(&closed.data)) {
+    history.push_back(shownHeadword);
+    pendingWord = link->word;
+    overDefinition = true;
+    return;
+  }
+  leaveDefinition();
+}
+
+// Back from a definition (or a failed link): re-open the one it was reached
+// from; with none left, finish (direct mode) or return to word selection.
+void DictionaryWordSelectActivity::leaveDefinition() {
+  if (!history.empty()) {
+    pendingWord = std::move(history.back());
+    history.pop_back();
+    overDefinition = true;
+    return;
+  }
+  overDefinition = false;
+  if (directLookup) {
+    finish();
+  } else {
+    requestUpdate();
+  }
+}
+
 void DictionaryWordSelectActivity::loop() {
   if (directLookupPending) {
     directLookupPending = false;
-    performLookup();
+    performLookup(words[selected].text);
+    return;
+  }
+
+  if (!pendingWord.empty()) {
+    const std::string word = std::move(pendingWord);
+    pendingWord.clear();
+    performLookup(word.c_str());
     return;
   }
 
   if (popup == Popup::NotFound || popup == Popup::Error) {
     if (millis() - popupTime >= POPUP_DURATION_MS) {
       popup = Popup::None;
-      if (directLookup) {
-        finish();
-      } else {
-        requestUpdate();
-      }
+      leaveDefinition();
     }
     return;
   }
@@ -271,7 +299,7 @@ void DictionaryWordSelectActivity::loop() {
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && !words.empty()) {
-    performLookup();
+    performLookup(words[selected].text);
     return;
   }
 
@@ -293,7 +321,7 @@ void DictionaryWordSelectActivity::loop() {
     const int hit = wordAt(tx, ty);
     if (hit >= 0) {
       selected = hit;
-      performLookup();
+      performLookup(words[selected].text);
     }
     return;
   }
@@ -376,8 +404,10 @@ void DictionaryWordSelectActivity::drawHints() const {
 }
 
 void DictionaryWordSelectActivity::render(RenderLock&&) {
-  if (directLookup) {
-    // The reader page is already on screen; only the status popup goes over it.
+  if (directLookup || overDefinition) {
+    // The reader page or the last definition is already on screen; only the
+    // status popup goes over it.
+    snapshotIdx = -1;
     if (popup != Popup::None) {
       // drawPopup overlays the framebuffer and refreshes the display itself.
       GUI.drawPopup(renderer, I18N.get(popupMsg));

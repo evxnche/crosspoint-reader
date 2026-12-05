@@ -18,6 +18,9 @@
 // point straight away over the page already on screen, and finishes once the
 // definition or the not-found message is dismissed. Used by the reader's
 // long-press.
+//
+// Tapping a cross-reference in a definition looks that word up in its place;
+// Back from it re-opens the definition it was reached from.
 class DictionaryWordSelectActivity final : public Activity {
  public:
   explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -53,7 +56,9 @@ class DictionaryWordSelectActivity final : public Activity {
   int closestInRow(uint16_t row, int centerX) const;
   int wordAt(int x, int y) const;
   void moveVertical(int direction);
-  void performLookup();
+  void performLookup(const char* word);
+  void onDefinitionClosed(const ActivityResult& result);
+  void leaveDefinition();
   bool drawHighlightWithSnapshot();
   void drawHints() const;
 
@@ -80,6 +85,15 @@ class DictionaryWordSelectActivity final : public Activity {
   Popup popup = Popup::None;
   StrId popupMsg = StrId::STR_DICT_NOT_FOUND;
   unsigned long popupTime = 0;
+
+  // Headwords of the definitions a followed link left, newest last. Only the
+  // definition on screen is laid out; earlier ones are looked up again on Back.
+  std::vector<std::string> history;
+  std::string shownHeadword;  // headword of the definition currently open
+  std::string pendingWord;    // looked up on the next loop pass
+  // The last definition, not this page, is in the framebuffer: status popups
+  // draw over it instead of repainting the book page between definitions.
+  bool overDefinition = false;
 
   // Differential highlight repaint: the pixels under the current highlight
   // box, so a cursor move restores them and repaints only the two affected

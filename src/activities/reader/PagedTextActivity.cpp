@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "CrossPointSettings.h"
+#include "EpubReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/DictHtmlPages.h"
@@ -63,6 +65,29 @@ PagedTextActivity::BodyArea PagedTextActivity::bodyArea() const {
   const int bottomArea = metrics.buttonHintsHeight + metrics.verticalSpacing;
   return {renderer.getScreenWidth() - hintGutterWidth - 2 * SIDE_PADDING,
           renderer.getScreenHeight() - topArea - bottomArea};
+}
+
+PagedTextActivity::BodyOrigin PagedTextActivity::bodyOrigin() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto orientation = renderer.getOrientation();
+  const int contentX = orientation == GfxRenderer::Orientation::LandscapeClockwise ? metrics.sideButtonHintsWidth : 0;
+  const int contentY = orientation == GfxRenderer::Orientation::PortraitInverted ? metrics.buttonHintsHeight : 0;
+  return {contentX + SIDE_PADDING, contentY + metrics.topPadding + metrics.headerHeight};
+}
+
+// StarDict cross-references are "bword://<entry>", optionally followed by
+// "#<section>"; entry names may spell spaces as '_' (MediaWiki titles never
+// contain a literal underscore). Other links (glossary pages) are ignored.
+bool PagedTextActivity::dictionaryLinkAt(const int x, const int y, std::string& wordOut) const {
+  if (pages.empty()) return false;
+  const BodyOrigin origin = bodyOrigin();
+  const PageLink* link = EpubReaderUtils::linkAtPoint(pages[currentPage]->links, x, y, origin.x, origin.y);
+  constexpr char PREFIX[] = "bword://";
+  if (!link || strncmp(link->href, PREFIX, sizeof(PREFIX) - 1) != 0) return false;
+  const char* target = link->href + sizeof(PREFIX) - 1;
+  wordOut.assign(target, strcspn(target, "#"));
+  std::replace(wordOut.begin(), wordOut.end(), '_', ' ');
+  return !wordOut.empty();
 }
 
 // Styled path: lay the HTML text out through the EPUB chapter parser
@@ -206,10 +231,17 @@ void PagedTextActivity::loop() {
   }
 
   // Same tap zones as the reader page turns: left third = previous page,
-  // the rest = next. Back is the usual left-edge swipe.
+  // the rest = next. Back is the usual left-edge swipe. A tapped
+  // cross-reference takes priority over the page-turn zones.
   int tx = 0;
   int ty = 0;
   if (mappedInput.wasScreenTapped(tx, ty)) {
+    std::string linkedWord;
+    if (dictionaryLinkAt(tx, ty, linkedWord)) {
+      setResult(DictionaryLinkResult{std::move(linkedWord)});
+      finish();
+      return;
+    }
     if (tx < renderer.getScreenWidth() / 3) {
       if (currentPage > 0) {
         currentPage--;
@@ -286,12 +318,12 @@ void PagedTextActivity::render(RenderLock&&) {
   // renderContents) so SD-card font glyphs load from SD in one batch instead
   // of one on-demand overflow read per character on every page turn.
   const int fontId = SETTINGS.getReaderFontId();
-  const int bodyStartY = contentY + metrics.topPadding + metrics.headerHeight;
+  const BodyOrigin body = bodyOrigin();
   auto* fcm = renderer.getFontCacheManager();
   auto scope = fcm->createPrewarmScope();
-  drawBody(fontId, contentX + SIDE_PADDING, bodyStartY);  // scan pass: records codepoints only
+  drawBody(fontId, body.x, body.y);  // scan pass: records codepoints only
   scope.endScanAndPrewarm();
-  drawBody(fontId, contentX + SIDE_PADDING, bodyStartY);
+  drawBody(fontId, body.x, body.y);
 
   const auto labels =
       mappedInput.mapLabels(tr(STR_BACK), "", (currentPage > 0 ? "<" : ""), (currentPage + 1 < totalPages ? ">" : ""));
