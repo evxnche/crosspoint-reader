@@ -1,6 +1,7 @@
 #include "HalStorage.h"
 
 #include <FS.h>  // need to be included before SdFat.h for compatibility with FS.h's File class
+#include <HalClock.h>
 #include <Logging.h>
 #include <SDCardManager.h>
 #if FREEINK_CAP_USB_MSC
@@ -15,6 +16,19 @@ namespace {
 #if FREEINK_CAP_USB_MSC
 freeink::UsbMassStorage usbMassStorage;
 #endif
+
+void sdFatDateTimeCallback(uint16_t* date, uint16_t* time) {
+  struct tm local{};
+  if (!halClock.isAvailable() || !halClock.localTime(local) || local.tm_year + 1900 < 2020) {
+    *date = 0;
+    *time = 0;
+    return;
+  }
+  *date = FS_DATE(static_cast<uint16_t>(local.tm_year + 1900), static_cast<uint8_t>(local.tm_mon + 1),
+                  static_cast<uint8_t>(local.tm_mday));
+  *time = FS_TIME(static_cast<uint8_t>(local.tm_hour), static_cast<uint8_t>(local.tm_min),
+                  static_cast<uint8_t>(local.tm_sec));
+}
 }  // namespace
 
 HalStorage HalStorage::instance;
@@ -32,7 +46,10 @@ HalStorage::HalStorage() {
 
 // begin() and ready() are only called from setup, no need to acquire mutex for them
 
-bool HalStorage::begin() { return SDCard.begin(); }
+bool HalStorage::begin() {
+  FsDateTime::setCallback(sdFatDateTimeCallback);
+  return SDCard.begin();
+}
 
 bool HalStorage::ready() const { return SDCard.ready(); }
 
@@ -236,6 +253,13 @@ size_t HalFile::getName(char* name, size_t len) { HAL_FILE_WRAPPED_CALL(getName,
 size_t HalFile::size() { HAL_FILE_FORWARD_CALL(size, ); }              // already thread-safe, no need to wrap
 size_t HalFile::fileSize() { HAL_FILE_FORWARD_CALL(fileSize, ); }      // already thread-safe, no need to wrap
 uint64_t HalFile::fileSize64() { HAL_FILE_FORWARD_CALL(fileSize, ); }  // already thread-safe, no need to wrap
+uint32_t HalFile::creationTime() {
+  HalStorage::StorageLock lock;
+  uint16_t date = 0;
+  uint16_t time = 0;
+  if (!impl || !impl->file.getCreateDateTime(&date, &time) || date == 0) return 0;
+  return (static_cast<uint32_t>(date) << 16) | time;
+}
 uint32_t HalFile::modificationTime() {
   HalStorage::StorageLock lock;
   uint16_t date = 0;

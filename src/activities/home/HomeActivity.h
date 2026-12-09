@@ -11,8 +11,8 @@
 struct Rect;
 
 // Home: one reading list of everything on the card. Two tab rows filter it
-// (Reading / Finished, then All / Books / Articles / Twitter / Others); the
-// top bar opens Highlights/Web clips, Library search, Settings and the "+" menu.
+// (Reading / Finished / New, then All / Books / Articles / Twitter / Others);
+// the top bar opens Highlights/Web clips, Library search, Settings and the "+" menu.
 //
 // Rows show title, author and time left from the ReadingLog. The log is
 // loaded on entry and freed with the activity, so it costs no heap while a
@@ -34,15 +34,19 @@ class HomeActivity final : public Activity {
  private:
   enum class Kind : uint8_t { Post, Article, Book, Document };
   struct Item {
-    uint32_t path = 0;     // offset into `paths`
-    uint32_t arrival = 0;  // higher = newer: download order for posts/articles, file time otherwise
+    uint32_t path = 0;      // offset into `paths`
+    uint32_t arrival = 0;   // higher = newer: download order for posts/articles, file time otherwise
+    uint32_t fileTime = 0;  // FAT32 max(creationTime, modificationTime)
+    uint32_t dirSeq = 0;    // 1-based FAT directory scan order
+    uint32_t addedSeq = 0;  // 1-based persistent upload/arrival sequence (higher = newer)
     uint32_t size = 0;
     int16_t logIndex = -1;  // index into log.entries, -1 = no entry yet
     Kind kind = Kind::Book;
   };
   enum class Icon : uint8_t { Bookmarks, Search, Settings, More };
   static constexpr int ICON_COUNT = 4;
-  static constexpr int KIND_TABS = 5;  // All, then one per entry of TAB_KINDS
+  static constexpr int STATUS_TABS = 3;  // Reading, Finished, New
+  static constexpr int KIND_TABS = 5;    // All, then one per entry of TAB_KINDS
   // Second tab row after All: Books, Articles, Twitter (X posts), Others (PDF/TXT/MD).
   static constexpr Kind TAB_KINDS[KIND_TABS - 1] = {Kind::Book, Kind::Article, Kind::Post, Kind::Document};
   static constexpr int NAME_BUF = 256;
@@ -56,6 +60,7 @@ class HomeActivity final : public Activity {
   ButtonNavigator buttonNavigator;
   OptionPopup popup;
   int selected = -1;  // row on the current page picked with buttons/touch, -1 = none
+  uint32_t scanSeq = 0;
   bool firstRenderDone = false;
   const bool cleanInitialRefresh;
   char nameBuf[NAME_BUF] = {};
@@ -67,6 +72,7 @@ class HomeActivity final : public Activity {
   const char* pathOf(const Item& item) const { return paths.c_str() + item.path; }
   void walk(const std::string& folder, int depth);
   void applyArticleOrder();
+  void applyAddedOrder();
   void linkLog();
   void importRecentBooks();
   void importLegacyProgress();

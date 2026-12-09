@@ -32,6 +32,8 @@ constexpr const char* ARTICLES_DIR = "/Articles/Web";
 constexpr const char* ARTICLES_ROOT = "Articles";
 // Every downloaded article's path, one per line, oldest first (ArticleSyncActivity).
 constexpr const char* ORDER_PATH = "/.crosspoint/articles_order.txt";
+// Persistent upload/arrival order for all items, one path per line, oldest first.
+constexpr const char* ADDED_ORDER_PATH = "/.crosspoint/added_order.txt";
 constexpr const char* CACHE_DIR = "/.crosspoint";
 constexpr int MAX_DEPTH = 3;
 // Sized for a card with a few hundred articles and books; both land in PSRAM.
@@ -58,7 +60,7 @@ constexpr uint32_t EPUB_COMPRESSED_BYTES_PER_MINUTE = 625;
 constexpr uint32_t TEXT_BYTES_PER_MINUTE = 1500;
 
 // Tab state survives trips into a book and back.
-int currentTab = 0;   // 0 = Reading, 1 = Finished
+int currentTab = 0;   // 0 = Reading, 1 = Finished, 2 = New (chronological)
 int currentKind = 0;  // 0 = All, then TAB_KINDS[currentKind - 1]
 int currentPage = 0;
 
@@ -116,6 +118,20 @@ uint32_t pathHash(const char* s) {
 // Group order for never-opened items: posts and articles (download order),
 // then books and documents (file time).
 int newGroup(const uint8_t kind) { return kind <= 1 ? 0 : 1; }
+
+// SdFat stamps Jan 1 00:00:00 of the build year (or 2000-01-01 01:00:00) when
+// no RTC callback was registered; treat those sentinel dates as unstamped.
+bool isRealFatTime(const uint32_t packed) {
+  if (packed == 0) return false;
+  const uint16_t date = static_cast<uint16_t>(packed >> 16);
+  const uint16_t time = static_cast<uint16_t>(packed & 0xFFFFu);
+  const uint16_t year = static_cast<uint16_t>(1980u + (date >> 9));
+  const uint8_t month = static_cast<uint8_t>((date >> 5) & 0x0Fu);
+  const uint8_t day = static_cast<uint8_t>(date & 0x1Fu);
+  if (year < 2020) return false;
+  if (month == 1 && day == 1 && (time == 0 || time == 0x0800u)) return false;
+  return true;
+}
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -176,7 +192,7 @@ void HomeActivity::loop() {
 
   Rect tabs[KIND_TABS];
   for (int row = 0; row < 2; ++row) {
-    const int count = row == 0 ? 2 : KIND_TABS;
+    const int count = row == 0 ? STATUS_TABS : KIND_TABS;
     tabRects(row, tabs, count);
     for (int i = 0; i < count; ++i) {
       if (!mappedInput.wasTapInRect(tabs[i].x, tabs[i].y, tabs[i].width, tabs[i].height)) continue;
@@ -282,10 +298,12 @@ void HomeActivity::scanCard() {
   items.reserve(ITEMS_RESERVE);
   paths.clear();
   paths.reserve(PATHS_RESERVE);
+  scanSeq = 0;
   scanFolder(POSTS_DIR, Kind::Post);
   scanFolder(ARTICLES_DIR, Kind::Article);
   applyArticleOrder();
   walk("/", 0);
+  applyAddedOrder();
 }
 
 void HomeActivity::scanFolder(const char* folder, const Kind kind) {
@@ -300,6 +318,8 @@ void HomeActivity::scanFolder(const char* folder, const Kind kind) {
     Item item;
     item.path = addPath(folder, nameBuf);
     item.size = static_cast<uint32_t>(entry.fileSize());
+    item.fileTime = std::max(entry.creationTime(), entry.modificationTime());
+    item.dirSeq = ++scanSeq;
     item.kind = kind;
     items.push_back(item);
   }
@@ -345,7 +365,9 @@ void HomeActivity::walk(const std::string& folder, const int depth) {
       Item item;
       item.path = addPath(folder, nameBuf);
       item.size = static_cast<uint32_t>(entry.fileSize());
-      item.arrival = entry.modificationTime();
+      item.fileTime = std::max(entry.creationTime(), entry.modificationTime());
+      item.arrival = item.fileTime;
+      item.dirSeq = ++scanSeq;
       item.kind = kind;
       items.push_back(item);
     }
@@ -392,6 +414,101 @@ void HomeActivity::applyArticleOrder() {
     }
   }
   if (!line.empty()) takeLine();
+}
+
+// Persistent chronological upload/arrival order across all kinds. Existing
+// paths keep their line number in ADDED_ORDER_PATH; newly discovered files are
+// sorted oldest-first and appended so the latest uploads always rise to the top.
+void HomeActivity::applyAddedOrder() {
+  if (items.empty()) return;
+
+  std::vector<uint32_t> hashes;
+  hashes.reserve(items.size());
+  for (const auto& item : items) hashes.push_back(pathHash(pathOf(item)));
+
+  uint32_t maxSeq = 0;
+  {
+    HalFile f;
+    if (Storage.openFileForRead(TAG, ADDED_ORDER_PATH, f)) {
+      constexpr size_t CHUNK = 512;
+      auto chunk = makeUniqueNoThrow<char[]>(CHUNK);
+      if (chunk) {
+        std::string line;
+        line.reserve(NAME_BUF);
+        const auto takeLine = [&] {
+          ++maxSeq;
+          if (!line.empty()) {
+            const uint32_t h = pathHash(line.c_str());
+            for (size_t i = 0; i < items.size(); ++i) {
+              if (hashes[i] == h && line == pathOf(items[i])) {
+                items[i].addedSeq = maxSeq;
+                break;
+              }
+            }
+          }
+          line.clear();
+        };
+        for (int n = f.read(chunk.get(), CHUNK); n > 0; n = f.read(chunk.get(), CHUNK)) {
+          for (int i = 0; i < n; ++i) {
+            if (chunk[i] == '\n') {
+              takeLine();
+            } else if (line.size() < NAME_BUF) {
+              line.push_back(chunk[i]);
+            }
+          }
+        }
+        if (!line.empty()) takeLine();
+      } else {
+        LOG_ERR(TAG, "OOM: added order chunk");
+      }
+    }
+  }
+
+  std::vector<size_t> unseen;
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (items[i].addedSeq == 0) unseen.push_back(i);
+  }
+  if (unseen.empty()) return;
+
+  const bool initialSeed = (maxSeq == 0);
+  std::sort(unseen.begin(), unseen.end(), [this, initialSeed](const size_t a, const size_t b) {
+    const Item& ia = items[a];
+    const Item& ib = items[b];
+    if (initialSeed) {
+      // Initial migration: preserve legacy FAT directory order for books/docs
+      // (older Wi-Fi uploads lacked real timestamps) and articles_order.txt for
+      // synced articles/posts.
+      const int ga = newGroup(static_cast<uint8_t>(ia.kind));
+      const int gb = newGroup(static_cast<uint8_t>(ib.kind));
+      if (ga != gb) return ga > gb;  // books/docs first, then synced articles/posts
+      if (ga == 0 && ia.arrival != ib.arrival) return ia.arrival < ib.arrival;
+      if (ia.dirSeq != ib.dirSeq) return ia.dirSeq < ib.dirSeq;
+      return strcmp(pathOf(ia), pathOf(ib)) < 0;
+    }
+
+    // Incremental additions: real RTC/USB timestamps order across all kinds,
+    // with download log and directory order breaking ties in the same batch.
+    const uint32_t ta = isRealFatTime(ia.fileTime) ? ia.fileTime : 0;
+    const uint32_t tb = isRealFatTime(ib.fileTime) ? ib.fileTime : 0;
+    if (ta != tb) return ta < tb;
+    const bool aArticle = newGroup(static_cast<uint8_t>(ia.kind)) == 0;
+    const bool bArticle = newGroup(static_cast<uint8_t>(ib.kind)) == 0;
+    if (aArticle && bArticle && ia.arrival != ib.arrival) return ia.arrival < ib.arrival;
+    if (ia.dirSeq != ib.dirSeq) return ia.dirSeq < ib.dirSeq;
+    return strcmp(pathOf(ia), pathOf(ib)) < 0;
+  });
+
+  Storage.ensureDirectoryExists(CACHE_DIR);
+  HalFile out = Storage.open(ADDED_ORDER_PATH, O_WRONLY | O_CREAT | O_APPEND);
+  for (const size_t idx : unseen) {
+    items[idx].addedSeq = ++maxSeq;
+    if (out) {
+      const char* p = pathOf(items[idx]);
+      out.write(p, strlen(p));
+      out.write("\n", 1);
+    }
+  }
+  if (!out) LOG_ERR(TAG, "Cannot record added order");
 }
 
 void HomeActivity::linkLog() {
@@ -487,11 +604,24 @@ void HomeActivity::rebuildVisible() {
   visible.reserve(items.size());
   for (size_t i = 0; i < items.size(); ++i) {
     const Item& item = items[i];
-    const ReadingEntry* e = entryFor(item);
-    const bool finished = e && e->finished;
-    if (finished != (currentTab == 1)) continue;
+    if (currentTab != 2) {
+      const ReadingEntry* e = entryFor(item);
+      const bool finished = e && e->finished;
+      if (finished != (currentTab == 1)) continue;
+    }
     if (currentKind != 0 && item.kind != TAB_KINDS[currentKind - 1]) continue;
     visible.push_back(static_cast<uint16_t>(i));
+  }
+  if (currentTab == 2) {
+    // Chronological upload/arrival order: latest added on top, oldest at the end.
+    std::sort(visible.begin(), visible.end(), [this](const uint16_t a, const uint16_t b) {
+      const Item& ia = items[a];
+      const Item& ib = items[b];
+      if (ia.addedSeq != ib.addedSeq) return ia.addedSeq > ib.addedSeq;
+      if (ia.fileTime != ib.fileTime) return ia.fileTime > ib.fileTime;
+      return strcmp(pathOf(ia), pathOf(ib)) < 0;
+    });
+    return;
   }
   // By when you last opened them, most recent first. Items read before the log
   // existed (open time unknown) follow, then never-opened ones, newest first.
@@ -785,7 +915,11 @@ Rect HomeActivity::iconRect(const Icon icon) const {
 }
 
 const char* HomeActivity::tabLabel(const int row, const int index) {
-  if (row == 0) return index == 0 ? tr(STR_HOME_READING) : tr(STR_HOME_FINISHED);
+  if (row == 0) {
+    if (index == 0) return tr(STR_HOME_READING);
+    if (index == 1) return tr(STR_HOME_FINISHED);
+    return tr(STR_HOME_NEW);
+  }
   if (index == 0) return tr(STR_HOME_ALL);
   switch (TAB_KINDS[index - 1]) {
     case Kind::Book:
@@ -879,7 +1013,7 @@ void HomeActivity::drawTabs() const {
   const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
   Rect tabs[KIND_TABS];
   for (int row = 0; row < 2; ++row) {
-    const int count = row == 0 ? 2 : KIND_TABS;
+    const int count = row == 0 ? STATUS_TABS : KIND_TABS;
     const int active = row == 0 ? currentTab : currentKind;
     tabRects(row, tabs, count);
     for (int i = 0; i < count; ++i) {
