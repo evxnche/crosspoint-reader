@@ -26,7 +26,6 @@ enum class HomeMenuItem {
   OPDS_BROWSER,
   ARTICLES,
   FILE_TRANSFER,
-  PLAN,
   SETTINGS_MENU
 };
 
@@ -100,10 +99,10 @@ class ActivityManager {
   void goToFileTransfer();
   void goToUsbDrive();
   void goToSettings();
-  void goToPlan();
   void goToFileBrowser(std::string path = {});
   void goToLibrary(bool startInSearch = false);
   void goToHighlights();
+  void goToWebClips();
   void goToHomeMore();
   void goToBrowser();
   void goToArticleSync();

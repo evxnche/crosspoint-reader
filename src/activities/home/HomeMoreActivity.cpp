@@ -29,7 +29,7 @@ void HomeMoreActivity::onEnter() {
   add(Row::Library, tr(STR_LIBRARY));
   add(Row::BrowseFiles, tr(STR_BROWSE_FILES));
   add(Row::Highlights, tr(STR_HIGHLIGHTS));
-  add(Row::Plan, tr(STR_PLAN));
+  add(Row::WebClips, tr(STR_WEB_CLIPS));
   add(Row::FileTransfer, tr(STR_FILE_TRANSFER));
   if (hasCatalogs) add(Row::OpdsBrowser, tr(STR_OPDS_BROWSER));
   if (rowCount > 0) {
@@ -57,8 +57,8 @@ void HomeMoreActivity::activateIndex(const int index) {
     case Row::Highlights:
       activityManager.goToHighlights();
       break;
-    case Row::Plan:
-      activityManager.goToPlan();
+    case Row::WebClips:
+      activityManager.goToWebClips();
       break;
     case Row::FileTransfer:
       activityManager.goToFileTransfer();

@@ -144,12 +144,18 @@ void ArticleSyncActivity::onEnter() {
                          [this](const ActivityResult& result) { onWifiReady(!result.isCancelled); });
 }
 
+void ArticleSyncActivity::stopWifi() {
+  if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  wifiUsed = true;
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  delay(30);
+}
+
 void ArticleSyncActivity::onExit() {
   Activity::onExit();
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-    delay(30);
+  stopWifi();
+  if (wifiUsed) {
     const auto heap = HalMemory::getInternalHeap();
     LOG_INF(TAG, "Wi-Fi stopped: internal free=%u max_block=%u", static_cast<unsigned>(heap.freeBytes),
             static_cast<unsigned>(heap.largestBlockBytes));
@@ -165,6 +171,7 @@ void ArticleSyncActivity::onWifiReady(const bool connected) {
     markDone();
     return;
   }
+  wifiUsed = true;
   sync();
 }
 
@@ -172,6 +179,16 @@ void ArticleSyncActivity::onWifiReady(const bool connected) {
 void ArticleSyncActivity::markDone() {
   RenderLock lock(*this);
   state = State::Done;
+}
+
+void ArticleSyncActivity::showOutcome(const Outcome result) {
+  stopWifi();
+  {
+    RenderLock lock(*this);
+    outcome = result;
+    state = State::Finished;
+  }
+  requestUpdate(true);
 }
 
 void ArticleSyncActivity::loadSynced() {
@@ -264,11 +281,12 @@ std::string ArticleSyncActivity::destinationFor(const Pending& article) const {
   return path;
 }
 
-void ArticleSyncActivity::syncHighlights() {
+void ArticleSyncActivity::syncHighlights(size_t& added) {
+  added = 0;
   if (!Storage.ensureDirectoryExists("/.crosspoint")) return;
   if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
       ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
-    LOG_ERR(TAG, "Low heap while checking for highlights");
+    LOG_ERR(TAG, "Low heap while checking for web clips");
     return;
   }
 
@@ -289,7 +307,7 @@ void ArticleSyncActivity::syncHighlights() {
   if (result != HttpDownloader::OK) return;
 
   ScopedCleanup cleanup{[] { Storage.remove(HIGHLIGHT_FEED_PATH); }};
-  if (!ImportedHighlights::importFeed(HIGHLIGHT_FEED_PATH, [this] { return pollCancel(); }) && !cancel) {
+  if (!ImportedHighlights::importFeed(HIGHLIGHT_FEED_PATH, [this] { return pollCancel(); }, &added) && !cancel) {
     LOG_ERR(TAG, "Highlight feed was not fully imported");
   }
 }
@@ -298,12 +316,16 @@ void ArticleSyncActivity::sync() {
   {
     RenderLock lock(*this);
     state = State::Working;
-    statusLine = tr(STR_HIGHLIGHTS_CHECKING);
+    outcome = Outcome::None;
+    clipsAdded = 0;
+    statusLine = tr(STR_WEB_CLIPS_CHECKING);
     total = current = 0;
     if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
   }
   requestUpdate(true);
-  syncHighlights();
+  size_t newClips = 0;
+  syncHighlights(newClips);
+  clipsAdded = newClips;
   if (cancel) {
     finish();
     return;
@@ -325,7 +347,7 @@ void ArticleSyncActivity::sync() {
       finish();
       return;
     }
-    markDone();
+    showOutcome(clipsAdded > 0 ? Outcome::ClipsOnly : Outcome::Failed);
     return;
   }
   // Rebuildable SD-font caches give TLS the room a multi-MB transfer needs.
@@ -339,6 +361,7 @@ void ArticleSyncActivity::sync() {
     total = static_cast<int>(pending.size());
   }
 
+  int articlesAdded = 0;
   for (size_t i = 0; i < pending.size() && !cancel; ++i) {
     const Pending& article = pending[i];
     if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
@@ -382,6 +405,7 @@ void ArticleSyncActivity::sync() {
     }
 
     if (result == HttpDownloader::OK) {
+      ++articlesAdded;
       clearBookCache(dest);
       synced.push_back(article.id);
       // Saved per article, so a run cut short (power off, a crash) does not
@@ -403,13 +427,70 @@ void ArticleSyncActivity::sync() {
     finish();
     return;
   }
-  markDone();
+  if (articlesAdded > 0) {
+    markDone();
+  } else if (clipsAdded > 0) {
+    showOutcome(Outcome::ClipsOnly);
+  } else {
+    showOutcome(Outcome::UpToDate);
+  }
+}
+
+int ArticleSyncActivity::openClipsButtonY() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int width = renderer.getScreenWidth() - metrics.contentSidePadding * 2;
+  const int bodyTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int bodyBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  const int titleH = renderer.getLineHeight(UI_12_FONT_ID);
+  const int subLineH = renderer.getLineHeight(UI_10_FONT_ID);
+  const auto descLines = renderer.wrappedText(UI_10_FONT_ID, tr(STR_SYNC_CLIPS_DESC), width - 24, 3);
+  const int descH = static_cast<int>(descLines.size()) * subLineH;
+  constexpr int iconSize = 48;
+  constexpr int btnH = 48;
+  const int blockH = iconSize + 18 + titleH + 10 + descH + 24 + btnH;
+  const int startY = bodyTop + std::max(0, (bodyBottom - bodyTop - blockH) / 2 - 16);
+  return startY + iconSize + 18 + titleH + 10 + descH + 24;
 }
 
 void ArticleSyncActivity::loop() {
-  if (state != State::Done || opened) return;
-  opened = true;
-  activityManager.goHome();
+  if (opened) return;
+  if (state == State::Done) {
+    opened = true;
+    activityManager.goHome();
+    return;
+  }
+  if (state != State::Finished) return;
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasBackGesture()) {
+    opened = true;
+    activityManager.goHome();
+    return;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    opened = true;
+    if (outcome == Outcome::ClipsOnly) {
+      activityManager.goToWebClips();
+    } else {
+      activityManager.goHome();
+    }
+    return;
+  }
+  int tx = 0;
+  int ty = 0;
+  if (mappedInput.wasScreenTapped(tx, ty)) {
+    opened = true;
+    if (outcome == Outcome::ClipsOnly) {
+      constexpr int btnW = 240;
+      constexpr int btnH = 48;
+      const int btnX = (renderer.getScreenWidth() - btnW) / 2;
+      const int btnY = openClipsButtonY();
+      if (tx >= btnX && tx < btnX + btnW && ty >= btnY && ty < btnY + btnH) {
+        activityManager.goToWebClips();
+        return;
+      }
+    }
+    activityManager.goHome();
+  }
 }
 
 void ArticleSyncActivity::render(RenderLock&&) {
@@ -443,11 +524,77 @@ void ArticleSyncActivity::render(RenderLock&&) {
       GUI.drawProgressBar(renderer, Rect{x, y, width, 12}, bytesDone, bytesTotal > 0 ? bytesTotal : 1);
       break;
 
+    case State::Finished: {
+      const char* heading = tr(STR_SYNC_UP_TO_DATE);
+      const char* desc = tr(STR_SYNC_UP_TO_DATE_DESC);
+      if (outcome == Outcome::ClipsOnly) {
+        if (clipsAdded == 1) {
+          heading = tr(STR_SYNC_CLIPS_ONE);
+        } else {
+          snprintf(buf, sizeof(buf), tr(STR_SYNC_CLIPS_MANY), static_cast<int>(clipsAdded));
+          heading = buf;
+        }
+        desc = tr(STR_SYNC_CLIPS_DESC);
+      } else if (outcome == Outcome::Failed) {
+        heading = tr(STR_SYNC_FAILED);
+        desc = tr(STR_SYNC_FAILED_DESC);
+      }
+
+      const int bodyTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+      const int bodyBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - metrics.verticalSpacing;
+      const int titleH = renderer.getLineHeight(UI_12_FONT_ID);
+      const int subLineH = renderer.getLineHeight(UI_10_FONT_ID);
+      const auto descLines = renderer.wrappedText(UI_10_FONT_ID, desc, width - 24, 3);
+      const int descH = static_cast<int>(descLines.size()) * subLineH;
+      constexpr int iconSize = 48;
+      constexpr int btnW = 240;
+      constexpr int btnH = 48;
+      const int extraBtn = outcome == Outcome::ClipsOnly ? (24 + btnH) : 0;
+      const int blockH = iconSize + 18 + titleH + 10 + descH + extraBtn;
+      int cy = bodyTop + std::max(0, (bodyBottom - bodyTop - blockH) / 2 - 16);
+      const int cx = pageWidth / 2;
+
+      // Clean line-drawn status badge matching Home's icon style.
+      renderer.drawRoundedRect(cx - iconSize / 2, cy, iconSize, iconSize, 2, iconSize / 2, true);
+      if (outcome == Outcome::Failed) {
+        renderer.fillRect(cx - 1, cy + 12, 3, 16, true);
+        renderer.fillRect(cx - 1, cy + 33, 3, 3, true);
+      } else {
+        renderer.drawLine(cx - 11, cy + 24, cx - 3, cy + 32, 3, true);
+        renderer.drawLine(cx - 3, cy + 32, cx + 12, cy + 16, 3, true);
+      }
+      cy += iconSize + 18;
+
+      const int headingW = renderer.getTextWidth(UI_12_FONT_ID, heading, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, std::max(x, (pageWidth - headingW) / 2), cy, heading, true,
+                        EpdFontFamily::BOLD);
+      cy += titleH + 10;
+
+      for (const auto& line : descLines) {
+        const int lw = renderer.getTextWidth(UI_10_FONT_ID, line.c_str());
+        renderer.drawText(UI_10_FONT_ID, std::max(x, (pageWidth - lw) / 2), cy, line.c_str());
+        cy += subLineH;
+      }
+
+      if (outcome == Outcome::ClipsOnly) {
+        const int btnX = (pageWidth - btnW) / 2;
+        const int btnY = openClipsButtonY();
+        renderer.drawRoundedRect(btnX, btnY, btnW, btnH, 2, 8, true);
+        const char* btnLabel = tr(STR_SYNC_OPEN_CLIPS);
+        const int labelW = renderer.getTextWidth(UI_10_FONT_ID, btnLabel, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, btnX + (btnW - labelW) / 2, btnY + (btnH - subLineH) / 2, btnLabel, true,
+                          EpdFontFamily::BOLD);
+      }
+      break;
+    }
+
     case State::Done:
       break;
   }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+  const char* backLabel = state == State::Finished ? tr(STR_EOB_HOME) : tr(STR_BACK);
+  const char* confirmLabel = (state == State::Finished && outcome == Outcome::ClipsOnly) ? tr(STR_WEB_CLIPS) : "";
+  const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer();
 }

@@ -35,7 +35,8 @@ class ArticleSyncActivity final : public Activity {
   bool preventAutoSleep() override { return state == State::Connecting || state == State::Working; }
 
  private:
-  enum class State { Connecting, Working, Done };
+  enum class State { Connecting, Working, Finished, Done };
+  enum class Outcome { None, UpToDate, ClipsOnly, Failed };
 
   struct Pending {
     std::string id;
@@ -46,17 +47,23 @@ class ArticleSyncActivity final : public Activity {
 
   void onWifiReady(bool connected);
   void sync();
-  void syncHighlights();
+  void syncHighlights(size_t& added);
   bool fetchPending(std::vector<Pending>& out);
   bool pollCancel();
   std::string destinationFor(const Pending& article) const;
   void loadSynced();
   void saveSynced() const;
+  void stopWifi();
   void markDone();
+  void showOutcome(Outcome result);
+  int openClipsButtonY() const;
 
   OpdsServer server;
   State state = State::Connecting;
+  Outcome outcome = Outcome::None;
   bool opened = false;
+  bool wifiUsed = false;
+  size_t clipsAdded = 0;
   std::string statusLine;
 
   // Progress of the current run.

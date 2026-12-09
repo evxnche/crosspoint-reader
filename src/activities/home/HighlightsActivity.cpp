@@ -19,30 +19,45 @@ namespace fui = freeink::ui;
 
 namespace {
 
-constexpr size_t SENT_PAGE_SIZE = 32;
+constexpr size_t CLIPS_PAGE_SIZE = 32;
 
 }  // namespace
 
+const char* HighlightsActivity::tabLabel(const int index) const {
+  return index == TAB_WEB_CLIPS ? tr(STR_WEB_CLIPS) : tr(STR_HIGHLIGHTS);
+}
+
+fui::ListNav& HighlightsActivity::activeNav() {
+  return openBookIndex >= 0 ? bookNav : UiTabListActivity::activeNav();
+}
+
+void HighlightsActivity::onRowAction(const fui::ActionEvent& event) {
+  if (openBookIndex >= 0) {
+    UiListActivity::onRowAction(event);
+  } else {
+    UiTabListActivity::onRowAction(event);
+  }
+}
+
+void HighlightsActivity::navigateButtons() {
+  if (openBookIndex >= 0) {
+    UiListActivity::navigateButtons();
+  } else {
+    UiTabListActivity::navigateButtons();
+  }
+}
+
 void HighlightsActivity::onEnter() {
-  UiListActivity::onEnter();
   InitialState restore = std::move(initialState);
   initialState = {};
 
-  if (restore.showingSent) {
-    auto loaded = HighlightFile::listBooks();
-    const bool anySent = !ImportedHighlights::list(0, 1).empty();
-    {
-      RenderLock lock(*this);
-      books = std::move(loaded);
-      hasSent = anySent;
-    }
-    openSent(restore.sentOffset, restore.selected, restore.scrollTop);
-    return;
-  }
+  activeTabIndex = restore.showingWebClips ? TAB_WEB_CLIPS : TAB_HIGHLIGHTS;
+  openBookIndex = -1;
+  bookNav.reset();
+  UiTabListActivity::onEnter();
 
   if (!restore.bookPath.empty()) {
     auto loaded = HighlightFile::listBooks();
-    const bool anySent = !ImportedHighlights::list(0, 1).empty();
     int matchIndex = -1;
     for (size_t i = 0; i < loaded.size(); ++i) {
       if (loaded[i].bookPath == restore.bookPath) {
@@ -53,7 +68,7 @@ void HighlightsActivity::onEnter() {
     {
       RenderLock lock(*this);
       books = std::move(loaded);
-      hasSent = anySent;
+      activeTabIndex = TAB_HIGHLIGHTS;
     }
     if (matchIndex >= 0) {
       openBook(matchIndex, restore.selected, restore.scrollTop);
@@ -63,43 +78,72 @@ void HighlightsActivity::onEnter() {
     return;
   }
 
+  if (activeTabIndex == TAB_WEB_CLIPS) {
+    loadClips(restore.clipsOffset, restore.selected, restore.scrollTop > 0 ? restore.scrollTop : -1);
+    return;
+  }
+
   loadBooks(restore.selected, restore.scrollTop > 0 ? restore.scrollTop : -1);
 }
 
 std::optional<NavRoute> HighlightsActivity::captureNavRoute() const {
   NavRoute route;
   route.kind = NavRoute::Kind::Highlights;
-  route.selected = nav.selected.load();
-  route.scrollTop = nav.top;
-  if (showingSent) {
-    route.flag = true;
-    route.offset = sentOffset;
-  } else if (openBookIndex >= 0 && openBookIndex < static_cast<int>(books.size())) {
+  if (openBookIndex >= 0 && openBookIndex < static_cast<int>(books.size())) {
     route.path = books[openBookIndex].bookPath;
+    route.selected = bookNav.selected.load();
+    route.scrollTop = bookNav.top;
+  } else {
+    route.flag = activeTabIndex == TAB_WEB_CLIPS;
+    route.offset = clipsOffset;
+    route.selected = ringPos();
+    route.scrollTop = tabNavs.empty() ? 0 : tabNavs[static_cast<size_t>(activeTabIndex)].top;
   }
   return route;
+}
+
+void HighlightsActivity::selectTab(const int tab) {
+  if (tab < 0 || tab >= TAB_COUNT) return;
+  const int rememberedSel = tabNavs.empty() ? 0 : tabNavs[static_cast<size_t>(tab)].selected.load();
+  const int rememberedTop = tabNavs.empty() ? 0 : tabNavs[static_cast<size_t>(tab)].top;
+  if (tab == TAB_WEB_CLIPS) {
+    loadClips(clipsOffset, rememberedSel, rememberedTop);
+  } else {
+    loadBooks(rememberedSel, rememberedTop);
+  }
+  requestUpdate();
+}
+
+void HighlightsActivity::onTabAction(const int index) {
+  if (openBookIndex >= 0 || index == activeTabIndex) return;
+  app.clearTapFlash();
+  selectTab(index);
+}
+
+void HighlightsActivity::stepTab(const int direction) {
+  if (openBookIndex >= 0) return;
+  selectTab((activeTabIndex + direction + TAB_COUNT) % TAB_COUNT);
 }
 
 // SD reads happen before taking the render lock; only the swap of what
 // render() reads happens under it.
 void HighlightsActivity::loadBooks(const int initialSelected, const int initialTop) {
   auto loaded = HighlightFile::listBooks();
-  const bool anySent = !ImportedHighlights::list(0, 1).empty();
   RenderLock lock(*this);
   books = std::move(loaded);
+  activeTabIndex = TAB_HIGHLIGHTS;
   openBookIndex = -1;
   highlights.clear();
-  sent.clear();
-  hasSent = anySent;
-  showingSent = false;
   rebuildRows();
-  const int maxIdx = std::max(0, listCount() - 1);
+  auto& n = activeNav();
+  const int maxRing = listCount();  // 0 = tab bar, 1..listCount() = rows
+  const int maxTop = std::max(0, listCount() - 1);
   if (initialTop >= 0) {
-    nav.selected = std::clamp(initialSelected, 0, maxIdx);
-    nav.top = std::clamp(initialTop, 0, maxIdx);
-    nav.followOnBuild = false;
+    n.selected = std::clamp(initialSelected, 0, maxRing);
+    n.top = std::clamp(initialTop, 0, maxTop);
+    n.followOnBuild = false;
   } else {
-    moveSelectionTo(std::clamp(initialSelected, 0, maxIdx));
+    n.requestSelection(std::clamp(initialSelected, 0, maxRing));
   }
 }
 
@@ -116,87 +160,90 @@ void HighlightsActivity::openBook(const int bookIndex, const int initialSelected
     RenderLock lock(*this);
     highlights = std::move(loaded);
     openBookIndex = bookIndex;
+    bookNav.reset();
     rebuildRows();
     const int maxIdx = std::max(0, listCount() - 1);
     if (initialTop >= 0) {
-      nav.selected = std::clamp(initialSelected, 0, maxIdx);
-      nav.top = std::clamp(initialTop, 0, maxIdx);
-      nav.followOnBuild = false;
+      bookNav.selected = std::clamp(initialSelected, 0, maxIdx);
+      bookNav.top = std::clamp(initialTop, 0, maxIdx);
+      bookNav.followOnBuild = false;
     } else {
-      moveSelectionTo(std::clamp(initialSelected, 0, maxIdx));
+      bookNav.requestSelection(std::clamp(initialSelected, 0, maxIdx));
     }
   }
   requestUpdate();
 }
 
-void HighlightsActivity::openSent(const size_t offset, const int selection, const int initialTop) {
+void HighlightsActivity::loadClips(const size_t offset, const int initialSelected, const int initialTop) {
   size_t pageOffset = offset;
-  auto loaded = ImportedHighlights::list(pageOffset, SENT_PAGE_SIZE + 1);
-  while (loaded.empty() && pageOffset >= SENT_PAGE_SIZE) {
-    pageOffset -= SENT_PAGE_SIZE;
-    loaded = ImportedHighlights::list(pageOffset, SENT_PAGE_SIZE + 1);
+  auto loaded = ImportedHighlights::list(pageOffset, CLIPS_PAGE_SIZE + 1);
+  while (loaded.empty() && pageOffset >= CLIPS_PAGE_SIZE) {
+    pageOffset -= CLIPS_PAGE_SIZE;
+    loaded = ImportedHighlights::list(pageOffset, CLIPS_PAGE_SIZE + 1);
   }
-  if (loaded.empty()) {
-    loadBooks();
-    requestUpdate();
-    return;
-  }
-  const bool older = loaded.size() > SENT_PAGE_SIZE;
+  const bool older = loaded.size() > CLIPS_PAGE_SIZE;
   if (older) loaded.pop_back();
   {
     RenderLock lock(*this);
-    sent = std::move(loaded);
-    showingSent = true;
-    sentOffset = pageOffset;
-    hasOlderSent = older;
+    clips = std::move(loaded);
+    clipsOffset = pageOffset;
+    hasOlderClips = older;
+    activeTabIndex = TAB_WEB_CLIPS;
+    openBookIndex = -1;
     rebuildRows();
-    const int maxIdx = std::max(0, listCount() - 1);
+    auto& n = activeNav();
+    const int maxRing = listCount();  // 0 = tab bar, 1..listCount() = rows
+    const int maxTop = std::max(0, listCount() - 1);
     if (initialTop >= 0) {
-      nav.selected = std::clamp(selection, 0, maxIdx);
-      nav.top = std::clamp(initialTop, 0, maxIdx);
-      nav.followOnBuild = false;
+      n.selected = std::clamp(initialSelected, 0, maxRing);
+      n.top = std::clamp(initialTop, 0, maxTop);
+      n.followOnBuild = false;
     } else {
-      moveSelectionTo(std::clamp(selection, 0, maxIdx));
+      n.requestSelection(std::clamp(initialSelected, 0, maxRing));
     }
   }
-  requestUpdate();
 }
 
-int HighlightsActivity::sentIndex(const int row) const {
-  const int index = row - (sentOffset > 0 ? 1 : 0);
-  return index >= 0 && index < static_cast<int>(sent.size()) ? index : -1;
+int HighlightsActivity::clipIndex(const int row) const {
+  const int index = row - (clipsOffset > 0 ? 1 : 0);
+  return index >= 0 && index < static_cast<int>(clips.size()) ? index : -1;
 }
 
 void HighlightsActivity::rebuildRows() {
   labels.clear();
   subtitles.clear();
   rowItems.clear();
-  const bool showingRoot = !showingSent && openBookIndex < 0;
-  const size_t count = showingSent   ? sent.size() + (sentOffset > 0) + hasOlderSent
-                       : showingRoot ? books.size() + hasSent
-                                     : highlights.size();
+  const bool showingBook = openBookIndex >= 0;
+  const bool showingClips = !showingBook && activeTabIndex == TAB_WEB_CLIPS;
+  const size_t count = showingBook    ? highlights.size()
+                       : showingClips ? clips.size() + (clipsOffset > 0) + hasOlderClips
+                                      : books.size();
   labels.reserve(count);
   subtitles.reserve(count);
   rowItems.reserve(count);
 
-  if (showingSent) {
-    if (sentOffset > 0) {
-      labels.emplace_back(tr(STR_NEWER_HIGHLIGHTS));
+  if (showingBook) {
+    for (const auto& highlight : highlights) {
+      labels.push_back(highlight.text);
+      char buf[48];
+      snprintf(buf, sizeof(buf), "%d%%",
+               static_cast<int>(std::clamp(highlight.percentage, 0.0f, 1.0f) * 100.0f + 0.5f));
+      subtitles.emplace_back(buf);
+    }
+  } else if (showingClips) {
+    if (clipsOffset > 0) {
+      labels.emplace_back(tr(STR_NEWER_WEB_CLIPS));
       subtitles.emplace_back();
     }
-    for (const auto& passage : sent) {
-      labels.push_back(passage.preview);
-      subtitles.push_back(passage.source);
+    for (const auto& clip : clips) {
+      labels.push_back(clip.preview);
+      subtitles.push_back(clip.source);
     }
-    if (hasOlderSent) {
-      labels.emplace_back(tr(STR_OLDER_HIGHLIGHTS));
+    if (hasOlderClips) {
+      labels.emplace_back(tr(STR_OLDER_WEB_CLIPS));
       subtitles.emplace_back();
     }
-  } else if (showingRoot) {
-    if (hasSent) {
-      labels.emplace_back(tr(STR_SENT_HIGHLIGHTS));
-      subtitles.emplace_back();
-    }
+  } else {
     for (const auto& book : books) {
       labels.push_back(book.title);
       if (book.count == 1) {
@@ -207,80 +254,75 @@ void HighlightsActivity::rebuildRows() {
         subtitles.emplace_back(buf);
       }
     }
-  } else {
-    for (const auto& highlight : highlights) {
-      labels.push_back(highlight.text);
-      char buf[48];
-      snprintf(buf, sizeof(buf), "%d%%",
-               static_cast<int>(std::clamp(highlight.percentage, 0.0f, 1.0f) * 100.0f + 0.5f));
-      subtitles.emplace_back(buf);
-    }
   }
   // Pointers into labels/subtitles: taken only after both stopped growing.
   for (size_t i = 0; i < count; i++) {
     fui::ListItem item;
     item.label = labels[i].c_str();
-    item.subtitle = subtitles[i].c_str();
-    if (showingRoot && (!hasSent || i > 0)) item.icon = listIconFor(UIIcon::Book, 32);
+    item.subtitle = subtitles[i].empty() ? nullptr : subtitles[i].c_str();
+    if (!showingBook && !showingClips) item.icon = listIconFor(UIIcon::Book, 32);
     item.actionValue = static_cast<int16_t>(i);
     rowItems.push_back(item);
   }
 }
 
 const char* HighlightsActivity::headerTitle() const {
-  if (showingSent) return tr(STR_SENT_HIGHLIGHTS);
-  return openBookIndex < 0 ? tr(STR_HIGHLIGHTS) : books[openBookIndex].title.c_str();
+  if (openBookIndex >= 0) return books[openBookIndex].title.c_str();
+  return activeTabIndex == TAB_WEB_CLIPS ? tr(STR_WEB_CLIPS) : tr(STR_HIGHLIGHTS);
 }
 
 void HighlightsActivity::activateIndex(const int index) {
   if (popup.isActive() || index < 0 || index >= listCount()) return;
   app.clearTapFlash();
-  if (showingSent) {
-    if (sentOffset > 0 && index == 0) {
-      openSent(sentOffset - SENT_PAGE_SIZE);
+  if (openBookIndex >= 0) {
+    const auto& highlight = highlights[index];
+    EpubReaderActivity::openAtHighlight(books[openBookIndex].bookPath, highlight.spineIndex, highlight.start);
+    activityManager.goToReader(books[openBookIndex].bookPath);
+    return;
+  }
+  if (activeTabIndex == TAB_WEB_CLIPS) {
+    if (clipsOffset > 0 && index == 0) {
+      loadClips(clipsOffset - CLIPS_PAGE_SIZE, 1);
+      requestUpdate();
       return;
     }
-    if (hasOlderSent && index == listCount() - 1) {
-      openSent(sentOffset + SENT_PAGE_SIZE, 1);
+    if (hasOlderClips && index == listCount() - 1) {
+      loadClips(clipsOffset + CLIPS_PAGE_SIZE, 1);
+      requestUpdate();
       return;
     }
-    const int sentRow = sentIndex(index);
-    if (sentRow < 0) return;
-    const auto& passage = sent[sentRow];
-    auto text = ImportedHighlights::read(passage.id);
+    const int clipRow = clipIndex(index);
+    if (clipRow < 0) return;
+    const auto& clip = clips[clipRow];
+    auto text = ImportedHighlights::read(clip.id);
     if (text.empty()) return;
-    auto viewer = makeUniqueNoThrow<PagedTextActivity>(renderer, mappedInput, tr(STR_HIGHLIGHTS), std::move(text));
+    auto viewer = makeUniqueNoThrow<PagedTextActivity>(renderer, mappedInput, tr(STR_WEB_CLIPS), std::move(text));
     if (viewer) startActivityForResult(std::move(viewer), nullptr);
     return;
   }
-  if (openBookIndex < 0) {
-    if (hasSent && index == 0) {
-      openSent(0);
-    } else {
-      openBook(index - hasSent);
-    }
-    return;
-  }
-  const auto& highlight = highlights[index];
-  EpubReaderActivity::openAtHighlight(books[openBookIndex].bookPath, highlight.spineIndex, highlight.start);
-  activityManager.goToReader(books[openBookIndex].bookPath);
+  openBook(index);
 }
 
 void HighlightsActivity::onRowLongPress(const int index) {
   if (popup.isActive() || index < 0 || index >= listCount()) return;
-  if (showingSent ? sentIndex(index) < 0 : openBookIndex < 0) return;
+  if (openBookIndex < 0 && (activeTabIndex != TAB_WEB_CLIPS || clipIndex(index) < 0)) return;
   app.clearTapFlash();
   confirmDelete(index);
 }
 
 void HighlightsActivity::confirmDelete(const int index) {
-  nav.selected = index;
+  const bool deletingClip = openBookIndex < 0 && activeTabIndex == TAB_WEB_CLIPS;
+  activeNav().selected = deletingClip ? index + 1 : index;
   const char* options[] = {tr(STR_CANCEL), tr(STR_DELETE)};
-  popup.show(tr(STR_CONFIRM_DELETE_HIGHLIGHT), options, 2, 0, [this, index](const int choice) {
+  const char* prompt = deletingClip ? tr(STR_CONFIRM_DELETE_WEB_CLIP) : tr(STR_CONFIRM_DELETE_HIGHLIGHT);
+  popup.show(prompt, options, 2, 0, [this, index, deletingClip](const int choice) {
     if (choice != 1) return;
-    if (showingSent) {
-      const int sentRow = sentIndex(index);
-      if (sentRow >= 0 && ImportedHighlights::remove(sent[sentRow].id)) openSent(sentOffset, index);
+    if (deletingClip) {
+      const int clipRow = clipIndex(index);
+      if (clipRow >= 0 && ImportedHighlights::remove(clips[clipRow].id)) {
+        loadClips(clipsOffset, index + 1);
+        requestUpdate();
+      }
       return;
     }
     if (openBookIndex < 0 || index >= static_cast<int>(highlights.size())) return;
@@ -292,13 +334,17 @@ void HighlightsActivity::confirmDelete(const int index) {
     }
     if (remaining.empty()) {
       loadBooks();
+      requestUpdate();
       return;
     }
-    RenderLock lock(*this);
-    highlights = std::move(remaining);
-    books[openBookIndex].count = static_cast<uint16_t>(highlights.size());
-    rebuildRows();
-    moveSelectionTo(std::min(index, listCount() - 1));
+    {
+      RenderLock lock(*this);
+      highlights = std::move(remaining);
+      books[openBookIndex].count = static_cast<uint16_t>(highlights.size());
+      rebuildRows();
+      bookNav.requestSelection(std::min(index, listCount() - 1));
+    }
+    requestUpdate();
   });
   requestUpdate();
 }
@@ -308,27 +354,47 @@ bool HighlightsActivity::handleCustomInput() {
 }
 
 bool HighlightsActivity::handleButtons() {
-  // Hold Confirm on a highlight: delete (the touch long-press equivalent).
-  if ((openBookIndex >= 0 || showingSent) && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, 700)) {
-    onRowLongPress(nav.selected);
+  if (openBookIndex >= 0) {
+    if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, 700)) {
+      onRowLongPress(bookNav.selected);
+      return true;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      onBackButton();
+      return true;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      const int selected = bookNav.selected;
+      if (selected >= 0 && selected < listCount()) activateIndex(selected);
+      return true;
+    }
+    return false;
+  }
+
+  if (activeTabIndex == TAB_WEB_CLIPS && ringPos() > 0 &&
+      mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, 700)) {
+    onRowLongPress(ringPos() - 1);
     return true;
   }
-  return UiListActivity::handleButtons();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    onBackButton();
+    return true;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    if (ringPos() == 0) {
+      stepTab(1);
+    } else {
+      activateIndex(ringPos() - 1);
+    }
+    return true;
+  }
+  return false;
 }
 
 void HighlightsActivity::onBackButton() {
-  if (showingSent) {
-    loadBooks();
-    requestUpdate();
-    return;
-  }
   if (openBookIndex >= 0) {
-    const int previous = openBookIndex + hasSent;
-    loadBooks();
-    {
-      RenderLock lock(*this);
-      moveSelectionTo(std::min(previous, std::max(0, listCount() - 1)));
-    }
+    const int previousRing = openBookIndex + 1;
+    loadBooks(previousRing, -1);
     requestUpdate();
     return;
   }
@@ -344,30 +410,43 @@ void HighlightsActivity::buildScreen(UiScreen& screen) {
       static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.buttonHintsHeight);
   const int16_t leftInset = static_cast<int16_t>(safe.x);
   screen.setContentMarginFromScreen(fui::Insets{topInset, rightInset, bottomInset, leftInset});
-  screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
+
+  const bool showingBook = openBookIndex >= 0;
+  const bool showingClips = !showingBook && activeTabIndex == TAB_WEB_CLIPS;
+  if (!showingBook) {
+    buildTabBar(screen);
+  } else {
+    screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
+  }
 
   if (rowItems.empty()) {
-    screen.centeredText(tr(STR_NO_HIGHLIGHTS), screen.theme().bodyText);
+    screen.centeredText(showingClips ? tr(STR_NO_WEB_CLIPS) : tr(STR_NO_HIGHLIGHTS), screen.theme().bodyText);
     return;
   }
 
-  const bool expandedHighlights = openBookIndex >= 0 || showingSent;
+  const bool expandedCards = showingBook || showingClips;
   fui::ListProps props;
   props.items = rowItems.data();
   props.count = static_cast<uint16_t>(rowItems.size());
   props.action = ACTION_ROW;
-  props.inputMask = expandedHighlights ? (fui::InputTouch | fui::InputLongPress) : fui::InputTouch;
+  props.inputMask = expandedCards ? (fui::InputTouch | fui::InputLongPress) : fui::InputTouch;
 
-  if (expandedHighlights) {
+  if (expandedCards) {
     const auto& theme = screen.theme();
     props.labelText = theme.bodyText;
     props.labelText.bold = false;
+    if (showingClips) {
+      props.subtitleText = theme.smallText;
+      props.subtitleText.maxLines = 3;
+    }
     const int16_t labelLh = std::max<int16_t>(1, screen.target().lineHeight(props.labelText.font));
     const int16_t subLh = screen.target().lineHeight(theme.smallText.font);
+    const int16_t subReserve = showingClips ? static_cast<int16_t>(subLh * 3) : subLh;
     constexpr int16_t padY = 12;
+    const int16_t tabReserve = showingBook ? 0 : 56;
     const int16_t availH = static_cast<int16_t>(renderer.getScreenHeight() - topInset - bottomInset -
-                                                metrics.verticalSpacing);
-    const int maxLines = std::clamp<int>((availH - subLh - padY * 2 - 8) / labelLh, 4, 16);
+                                                metrics.verticalSpacing - tabReserve);
+    const int maxLines = std::clamp<int>((availH - subReserve - padY * 2 - 8) / labelLh, 4, 14);
     props.labelText.maxLines = static_cast<uint8_t>(maxLines);
     props.rowPaddingY = padY;
     props.rowGap = 10;
@@ -399,11 +478,15 @@ void HighlightsActivity::buildScreen(UiScreen& screen) {
     props.rowStyles = styles;
   }
 
-  syncListViewport(screen, props);
+  if (showingBook) {
+    syncListViewport(screen, props, 0);
+  } else {
+    syncTabListViewport(screen, props);
+  }
   screen.list(props);
 }
 
 void HighlightsActivity::render(RenderLock&& lock) {
   if (popup.processRender(renderer, mappedInput)) return;
-  UiListActivity::render(std::move(lock));
+  UiTabListActivity::render(std::move(lock));
 }

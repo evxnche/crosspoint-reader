@@ -23,7 +23,6 @@
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
-#include "plan/PlanActivity.h"
 #include "reader/ReaderActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
@@ -269,6 +268,12 @@ void ActivityManager::goToHighlights() {
   navigateTo(std::make_unique<HighlightsActivity>(renderer, mappedInput));
 }
 
+void ActivityManager::goToWebClips() {
+  HighlightsActivity::InitialState state;
+  state.showingWebClips = true;
+  navigateTo(std::make_unique<HighlightsActivity>(renderer, mappedInput, std::move(state)));
+}
+
 void ActivityManager::goToHomeMore() {
   auto activity = makeUniqueNoThrow<HomeMoreActivity>(renderer, mappedInput);
   if (!activity) {
@@ -277,8 +282,6 @@ void ActivityManager::goToHomeMore() {
   }
   navigateTo(std::move(activity));
 }
-
-void ActivityManager::goToPlan() { navigateTo(std::make_unique<PlanActivity>(renderer, mappedInput)); }
 
 void ActivityManager::goToFileBrowser(std::string path) {
   navigateTo(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
@@ -357,8 +360,6 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::OPDS_BROWSER;
     } else if (activityName == "CrossPointWebServer") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
-    } else if (activityName == "Plan") {
-      initialMenuItem = HomeMenuItem::PLAN;
     } else if (activityName == "Settings") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
     }
@@ -393,8 +394,8 @@ void ActivityManager::goBack(HomeMenuItem fallbackHomeItem) {
     case NavRoute::Kind::Highlights: {
       HighlightsActivity::InitialState state;
       state.bookPath = std::move(route.path);
-      state.showingSent = route.flag;
-      state.sentOffset = route.offset;
+      state.showingWebClips = route.flag;
+      state.clipsOffset = route.offset;
       state.selected = route.selected;
       state.scrollTop = route.scrollTop;
       replaceActivity(std::make_unique<HighlightsActivity>(renderer, mappedInput, std::move(state)));
@@ -413,9 +414,6 @@ void ActivityManager::goBack(HomeMenuItem fallbackHomeItem) {
     }
     case NavRoute::Kind::Settings:
       replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput));
-      return;
-    case NavRoute::Kind::Plan:
-      replaceActivity(std::make_unique<PlanActivity>(renderer, mappedInput));
       return;
     case NavRoute::Kind::FileTransfer:
       replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));

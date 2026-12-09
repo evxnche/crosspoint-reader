@@ -21,6 +21,7 @@ std::string read(const std::string& id);
 bool remove(const std::string& id);
 
 // Import a complete NDJSON download, keeping any records committed before cancellation or a failure.
-bool importFeed(const char* path, const std::function<bool()>& shouldCancel);
+// When non-null, importedCount receives the number of newly saved clips (excluding already-saved/deleted ones).
+bool importFeed(const char* path, const std::function<bool()>& shouldCancel, size_t* importedCount = nullptr);
 
 }  // namespace ImportedHighlights

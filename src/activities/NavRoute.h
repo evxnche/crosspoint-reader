@@ -14,7 +14,6 @@ struct NavRoute {
     Library,
     FileBrowser,
     Settings,
-    Plan,
     FileTransfer,
     OpdsServerList,
   };
@@ -23,8 +22,8 @@ struct NavRoute {
   std::string path;    // Highlights: open book path; FileBrowser: current folder
   int selected = 0;    // Restored row selection
   int scrollTop = 0;   // Restored list viewport top
-  bool flag = false;   // Highlights: showingSent; Library: startInSearch
-  size_t offset = 0;   // Highlights: sentOffset
+  bool flag = false;   // Highlights: showingWebClips; Library: startInSearch
+  size_t offset = 0;   // Highlights: clipsOffset
 
   bool operator==(const NavRoute& other) const {
     return kind == other.kind && path == other.path && selected == other.selected && scrollTop == other.scrollTop &&

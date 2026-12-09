@@ -158,8 +158,8 @@ void HomeActivity::loop() {
     const Rect r = iconRect(static_cast<Icon>(i));
     if (!mappedInput.wasTapInRect(r.x, r.y, r.width, r.height)) continue;
     switch (static_cast<Icon>(i)) {
-      case Icon::Resume:
-        openLastBook();
+      case Icon::Bookmarks:
+        activityManager.goToHighlights();
         break;
       case Icon::Search:
         activityManager.goToLibrary(true);
@@ -848,14 +848,12 @@ void HomeActivity::drawIcon(const Icon icon) const {
   const int cx = r.x + r.width / 2;
   const int cy = r.y + r.height / 2;
   switch (icon) {
-    case Icon::Resume:  // open book
-      for (const int side : {-1, 1}) {
-        const int edge = cx + side * 14;
-        renderer.drawLine(cx, cy - 8, edge, cy - 11, 2, true);
-        renderer.drawLine(edge, cy - 11, edge, cy + 9, 2, true);
-        renderer.drawLine(edge, cy + 9, cx, cy + 12, 2, true);
-      }
-      renderer.drawLine(cx, cy - 8, cx, cy + 12, 2, true);
+    case Icon::Bookmarks:  // bookmark ribbon
+      renderer.fillRect(cx - 8, cy - 12, 17, 2, true);
+      renderer.fillRect(cx - 8, cy - 12, 2, 24, true);
+      renderer.fillRect(cx + 7, cy - 12, 2, 24, true);
+      renderer.drawLine(cx - 7, cy + 10, cx, cy + 3, 2, true);
+      renderer.drawLine(cx, cy + 3, cx + 7, cy + 10, 2, true);
       break;
     case Icon::Search:
       renderer.drawRoundedRect(cx - 12, cy - 12, 19, 19, 2, 9, true);

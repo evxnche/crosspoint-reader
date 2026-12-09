@@ -20,7 +20,7 @@ class HomeMoreActivity final : public UiListActivity {
   }
 
  private:
-  enum class Row : uint8_t { GetNew, Library, BrowseFiles, Highlights, Plan, FileTransfer, OpdsBrowser };
+  enum class Row : uint8_t { GetNew, Library, BrowseFiles, Highlights, WebClips, FileTransfer, OpdsBrowser };
   static constexpr int MAX_ROWS = 7;
 
   int listCount() const override { return rowCount; }

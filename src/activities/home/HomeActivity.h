@@ -11,9 +11,8 @@
 struct Rect;
 
 // Home: one reading list of everything on the card. Two tab rows filter it
-// (Reading / Finished, then All / Posts / Articles / Books / Documents); the
-// top bar reopens the last book and opens Library search, Settings and the
-// "+" menu.
+// (Reading / Finished, then All / Books / Articles / Twitter / Others); the
+// top bar opens Highlights/Web clips, Library search, Settings and the "+" menu.
 //
 // Rows show title, author and time left from the ReadingLog. The log is
 // loaded on entry and freed with the activity, so it costs no heap while a
@@ -41,7 +40,7 @@ class HomeActivity final : public Activity {
     int16_t logIndex = -1;  // index into log.entries, -1 = no entry yet
     Kind kind = Kind::Book;
   };
-  enum class Icon : uint8_t { Resume, Search, Settings, More };
+  enum class Icon : uint8_t { Bookmarks, Search, Settings, More };
   static constexpr int ICON_COUNT = 4;
   static constexpr int KIND_TABS = 5;  // All, then one per entry of TAB_KINDS
   // Second tab row after All: Books, Articles, Twitter (X posts), Others (PDF/TXT/MD).

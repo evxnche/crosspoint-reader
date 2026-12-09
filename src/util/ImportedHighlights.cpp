@@ -21,12 +21,16 @@ constexpr std::string_view DELETED_EXTENSION = ".deleted";
 constexpr size_t ID_BYTES = 24;
 constexpr size_t TEXT_BYTES = 3000;
 constexpr size_t TITLE_BYTES = 160;
+constexpr size_t AUTHOR_BYTES = 120;
+constexpr size_t SITE_BYTES = 80;
+constexpr size_t PUBLISHED_BYTES = 32;
 constexpr size_t URL_BYTES = 512;
 constexpr size_t TAG_BYTES = 48;
 constexpr size_t TAG_COUNT = 8;
-constexpr size_t BODY_BYTES = TEXT_BYTES + TITLE_BYTES + URL_BYTES + TAG_COUNT * (TAG_BYTES + 2) + 8;
-constexpr size_t PREVIEW_BYTES = 120;
-constexpr size_t SOURCE_BYTES = 96;
+constexpr size_t BODY_BYTES =
+    TEXT_BYTES + TITLE_BYTES + AUTHOR_BYTES + SITE_BYTES + PUBLISHED_BYTES + URL_BYTES + TAG_COUNT * (TAG_BYTES + 2) + 64;
+constexpr size_t PREVIEW_BYTES = 512;
+constexpr size_t SOURCE_BYTES = 256;
 constexpr size_t MAX_LIST_ROWS = 64;
 constexpr size_t MAX_FEED_LINE = 9 * 1024;
 constexpr size_t FEED_CHUNK = 512;
@@ -67,46 +71,146 @@ bool getString(const JsonVariantConst value, const size_t maxBytes, std::string_
   return result.find('\0') == std::string_view::npos;
 }
 
+bool getOptionalString(const JsonVariantConst value, const size_t maxBytes, std::string_view& result) {
+  if (value.isNull()) {
+    result = {};
+    return true;
+  }
+  return getString(value, maxBytes, result);
+}
+
 bool writeText(HalFile& file, const std::string_view text) {
   return text.empty() || file.write(text.data(), text.size()) == text.size();
 }
 
-// Record layout is the save time, the source and quote lengths, then the source label and display text.
-bool saveRecord(const char* line, const size_t size) {
-  JsonDocument doc;
-  if (deserializeJson(doc, line, size)) return false;
+char asciiLower(const char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c; }
 
-  std::string_view id, text, title, url;
+bool startsWithNoCase(const std::string_view text, const std::string_view prefix) {
+  if (prefix.empty() || text.size() < prefix.size()) return false;
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (asciiLower(text[i]) != asciiLower(prefix[i])) return false;
+  }
+  return true;
+}
+
+bool containsNoCase(const std::string_view haystack, const std::string_view needle) {
+  if (needle.empty() || haystack.size() < needle.size()) return false;
+  for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+    size_t j = 0;
+    while (j < needle.size() && asciiLower(haystack[i + j]) == asciiLower(needle[j])) ++j;
+    if (j == needle.size()) return true;
+  }
+  return false;
+}
+
+std::string_view compactUrl(std::string_view url) {
+  if (startsWithNoCase(url, "https://")) {
+    url.remove_prefix(8);
+  } else if (startsWithNoCase(url, "http://")) {
+    url.remove_prefix(7);
+  }
+  if (startsWithNoCase(url, "www.")) url.remove_prefix(4);
+  if (!url.empty() && url.back() == '/') {
+    const size_t slash = url.find('/');
+    if (slash == url.size() - 1) url.remove_suffix(1);
+  }
+  return url;
+}
+
+std::string buildCardSource(const std::string_view text, const std::string_view title, const std::string_view author,
+                            const std::string_view site, const std::string_view url) {
+  const std::string_view link = compactUrl(url);
+  std::string meta;
+  const auto appendMeta = [&meta](const std::string_view part) {
+    if (part.empty()) return;
+    if (!meta.empty()) meta += " \xC2\xB7 ";
+    meta.append(part.data(), part.size());
+  };
+
+  // Skip repeating an auto-generated title that merely duplicates the opening of the clip itself.
+  const bool titleRepeatsText = !title.empty() && startsWithNoCase(text, title.substr(0, std::min<size_t>(title.size(), 24)));
+  if (!title.empty() && !titleRepeatsText) appendMeta(title);
+  if (!author.empty() && !containsNoCase(meta, author)) appendMeta(author);
+  const bool siteMatchesHost =
+      !site.empty() && startsWithNoCase(link, site) && (link.size() == site.size() || link[site.size()] == '/');
+  if (!site.empty() && !containsNoCase(meta, site) && !siteMatchesHost) appendMeta(site);
+
+  if (meta.empty() && link.empty()) return {};
+  if (link.empty()) return oneLine(meta, SOURCE_BYTES - 3);
+  if (meta.empty()) return oneLine(link, SOURCE_BYTES - 3);
+
+  // Reserve room for the compact link so both source metadata and link remain visible on the card.
+  const std::string shortLink = oneLine(link, 108);
+  const size_t sepLen = 3;  // " - "
+  const size_t metaBudget =
+      SOURCE_BYTES - 3 > shortLink.size() + sepLen ? SOURCE_BYTES - 3 - shortLink.size() - sepLen : 48;
+  std::string combined = oneLine(meta, metaBudget);
+  combined += " - ";
+  combined += shortLink;
+  return oneLine(combined, SOURCE_BYTES - 3);
+}
+
+enum class SaveResult : uint8_t { Saved, Skipped, Failed };
+
+// Record layout is the save time, the source and quote lengths, then the source label and display text.
+SaveResult saveRecord(const char* line, const size_t size) {
+  JsonDocument doc;
+  if (deserializeJson(doc, line, size)) return SaveResult::Failed;
+
+  std::string_view id, text, title, author, site, published, url;
   const auto savedAt = doc["savedAt"].as<uint64_t>();
   const auto tags = doc["tags"].as<JsonArrayConst>();
   if (!getString(doc["id"], ID_BYTES, id) || !isId(id) || savedAt == 0 || !getString(doc["text"], TEXT_BYTES, text) ||
       text.empty() || !getString(doc["title"], TITLE_BYTES, title) || !getString(doc["url"], URL_BYTES, url) ||
-      tags.isNull() || tags.size() > TAG_COUNT) {
-    return false;
+      !getOptionalString(doc["author"], AUTHOR_BYTES, author) || !getOptionalString(doc["site"], SITE_BYTES, site) ||
+      !getOptionalString(doc["published"], PUBLISHED_BYTES, published) || tags.isNull() || tags.size() > TAG_COUNT) {
+    return SaveResult::Failed;
   }
 
   const auto path = pathFor(id, FILE_EXTENSION);
-  if (Storage.exists(path.c_str()) || isDeleted(id)) return true;
+  if (Storage.exists(path.c_str()) || isDeleted(id)) return SaveResult::Skipped;
 
-  const auto source = oneLine(title.empty() ? url : title, SOURCE_BYTES - 3);
+  const auto source = buildCardSource(text, title, author, site, url);
   const auto sourceSize = static_cast<uint16_t>(source.size());
   const auto textSize = static_cast<uint16_t>(text.size());
+
+  std::string byline;
+  const auto appendByline = [&byline](const std::string_view part) {
+    if (part.empty()) return;
+    if (!byline.empty()) byline += " \xC2\xB7 ";
+    byline.append(part.data(), part.size());
+  };
+  appendByline(author);
+  appendByline(site);
+  appendByline(published);
+
+  const bool hasFooter = !title.empty() || !byline.empty() || !url.empty() || tags.size() > 0;
+
   HalFile file;
-  if (!Storage.openFileForWrite(TAG, PART_PATH, file)) return false;
+  if (!Storage.openFileForWrite(TAG, PART_PATH, file)) return SaveResult::Failed;
   ScopedCleanup cleanup{[] { Storage.remove(PART_PATH); }};
   bool ok = file.write(&savedAt, sizeof(savedAt)) == sizeof(savedAt) &&
             file.write(&sourceSize, sizeof(sourceSize)) == sizeof(sourceSize) &&
             file.write(&textSize, sizeof(textSize)) == sizeof(textSize) && writeText(file, source) &&
-            writeText(file, text) && writeText(file, "\n\n");
-  if (!title.empty()) ok = ok && writeText(file, title) && writeText(file, "\n");
-  if (!url.empty()) ok = ok && writeText(file, url) && writeText(file, "\n");
-  for (const JsonVariantConst value : tags) {
-    std::string_view tag;
-    ok =
-        ok && getString(value, TAG_BYTES, tag) && writeText(file, "#") && writeText(file, tag) && writeText(file, "\n");
+            writeText(file, text);
+  if (hasFooter) {
+    ok = ok && writeText(file, "\n\n");
+    if (!title.empty()) ok = ok && writeText(file, title) && writeText(file, "\n");
+    if (!byline.empty()) ok = ok && writeText(file, byline) && writeText(file, "\n");
+    if (!url.empty()) ok = ok && writeText(file, url) && writeText(file, "\n");
+    if (tags.size() > 0) {
+      bool firstTag = true;
+      for (const JsonVariantConst value : tags) {
+        std::string_view tag;
+        ok = ok && getString(value, TAG_BYTES, tag) && (firstTag || writeText(file, " ")) && writeText(file, "#") &&
+             writeText(file, tag);
+        firstTag = false;
+      }
+      ok = ok && writeText(file, "\n");
+    }
   }
   const bool closed = file.close();
-  return ok && closed && Storage.rename(PART_PATH, path.c_str());
+  return (ok && closed && Storage.rename(PART_PATH, path.c_str())) ? SaveResult::Saved : SaveResult::Failed;
 }
 
 struct RankedId {
@@ -179,7 +283,7 @@ std::vector<ImportedHighlights::Summary> ImportedHighlights::list(size_t offset,
   newestBefore(ranked, count, before.savedAt == 0 ? nullptr : &before);
 
   result.reserve(ranked.size());
-  char buffer[PREVIEW_BYTES + 1];
+  char buffer[std::max(PREVIEW_BYTES, SOURCE_BYTES) + 1];
   for (const auto& item : ranked) {
     HalFile file;
     RecordLengths sizes{};
@@ -187,7 +291,7 @@ std::vector<ImportedHighlights::Summary> ImportedHighlights::list(size_t offset,
       continue;
     }
     std::string source(buffer, sizes.source);
-    const int length = file.read(buffer, std::min<size_t>(sizes.text, sizeof(buffer)));
+    const int length = file.read(buffer, std::min<size_t>(sizes.text, PREVIEW_BYTES + 1));
     if (length > 0) {
       result.push_back(
           {std::string(item.view()), oneLine({buffer, static_cast<size_t>(length)}, PREVIEW_BYTES), std::move(source)});
@@ -222,7 +326,9 @@ bool ImportedHighlights::remove(const std::string& id) {
   return true;
 }
 
-bool ImportedHighlights::importFeed(const char* path, const std::function<bool()>& shouldCancel) {
+bool ImportedHighlights::importFeed(const char* path, const std::function<bool()>& shouldCancel,
+                                    size_t* const importedCount) {
+  if (importedCount) *importedCount = 0;
   if (!Storage.ensureDirectoryExists(DIRECTORY)) return false;
   HalFile file;
   if (!Storage.openFileForRead(TAG, path, file) || file.fileSize() > MAX_FEED_BYTES) return false;
@@ -241,9 +347,17 @@ bool ImportedHighlights::importFeed(const char* path, const std::function<bool()
     for (int i = 0; i < received; ++i) {
       const char byte = buffer[i];
       if (byte == '\n') {
-        if (tooLong || (length > 0 && !saveRecord(line, length))) {
+        if (tooLong) {
           LOG_ERR(TAG, "Invalid or unwritable highlight record");
           complete = false;
+        } else if (length > 0) {
+          const SaveResult result = saveRecord(line, length);
+          if (result == SaveResult::Saved) {
+            if (importedCount) ++(*importedCount);
+          } else if (result == SaveResult::Failed) {
+            LOG_ERR(TAG, "Invalid or unwritable highlight record");
+            complete = false;
+          }
         }
         length = 0;
         tooLong = false;
