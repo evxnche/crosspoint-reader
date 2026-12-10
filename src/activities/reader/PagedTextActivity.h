@@ -18,11 +18,12 @@ class PagedTextActivity final : public Activity {
   enum class Content { PlainText, DictionaryText, DictionaryHtml };
 
   PagedTextActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string title, std::string text,
-                    Content content = Content::PlainText)
+                    Content content = Content::PlainText, std::string qrUrl = {})
       : Activity("PagedText", renderer, mappedInput),
         title(std::move(title)),
         text(std::move(text)),
-        content(content) {}
+        content(content),
+        qrUrl(std::move(qrUrl)) {}
 
   void onEnter() override;
   void onExit() override;
@@ -56,12 +57,16 @@ class PagedTextActivity final : public Activity {
   void wrapText();
   int measureSpan(int fontId, const char* text, size_t len) const;
   void drawBody(int fontId, int x, int startY) const;
+  void placeQrCode(int bodyHeight, int lineHeight);
+  void drawQrCode(const BodyArea& area, const BodyOrigin& origin) const;
 
   const std::string title;
   // Not const: onEnter() normalizes embedded NULs (StarDict multi-type
   // separators) to newlines so C-string APIs see the whole text.
   std::string text;
   const Content content;
+  const std::string qrUrl;  // plain text only: a link to scan after the last line
+  int qrY = 0;              // within the body of the last page
   // Styled path: reader-identical Pages laid out from the HTML text.
   // Empty means the plain-text span path below is active.
   std::vector<std::unique_ptr<Page>> pages;

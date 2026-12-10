@@ -15,6 +15,7 @@
 #include "fontIds.h"
 #include "util/DictHtmlPages.h"
 #include "util/HtmlToPlainText.h"
+#include "util/QrUtils.h"
 
 namespace {
 
@@ -31,6 +32,9 @@ constexpr int SIDE_PADDING = 20;
 // reader and word-select. Bigger definitions take the span-based plain-text
 // path, which holds no per-page copies.
 constexpr size_t MAX_STYLED_HTML_BYTES = 16 * 1024;
+
+constexpr int QR_SIZE = 200;
+constexpr int QR_GAP = 24;
 
 }  // namespace
 
@@ -179,8 +183,7 @@ void PagedTextActivity::wrapText() {
       lineStart = tokenStart;
       lineEnd = tokenStart + tokenLen;
       lineWidth = tokenWidth;
-    } else if (lineWidth + spaceWidth + tokenWidth <= maxWidth &&
-               tokenStart + tokenLen - lineStart <= MAX_LINE_BYTES) {
+    } else if (lineWidth + spaceWidth + tokenWidth <= maxWidth && tokenStart + tokenLen - lineStart <= MAX_LINE_BYTES) {
       lineEnd = tokenStart + tokenLen;
       lineWidth += spaceWidth + tokenWidth;
     } else {
@@ -221,6 +224,27 @@ void PagedTextActivity::wrapText() {
 
   totalPages = std::max(1, (static_cast<int>(lines.size()) + linesPerPage - 1) / linesPerPage);
   currentPage = 0;
+  if (!qrUrl.empty()) placeQrCode(body.height, lineHeight);
+}
+
+// Under the last line when it fits there, otherwise on a page of its own.
+void PagedTextActivity::placeQrCode(const int bodyHeight, const int lineHeight) {
+  const int textHeight = (static_cast<int>(lines.size()) - (totalPages - 1) * linesPerPage) * lineHeight;
+  const int blockHeight = QR_SIZE + QR_GAP + renderer.getLineHeight(UI_10_FONT_ID);
+  if (textHeight + QR_GAP + blockHeight <= bodyHeight) {
+    qrY = textHeight + QR_GAP;
+  } else {
+    totalPages++;
+    qrY = std::max(0, (bodyHeight - blockHeight) / 3);
+  }
+}
+
+void PagedTextActivity::drawQrCode(const BodyArea& area, const BodyOrigin& origin) const {
+  const Rect code{origin.x + (area.width - QR_SIZE) / 2, origin.y + qrY, QR_SIZE, QR_SIZE};
+  QrUtils::drawQrCode(renderer, code, qrUrl);
+  const char* caption = tr(STR_SCAN_ARTICLE);
+  renderer.drawText(UI_10_FONT_ID, origin.x + (area.width - renderer.getTextWidth(UI_10_FONT_ID, caption)) / 2,
+                    code.y + code.height + QR_GAP / 2, caption);
 }
 
 void PagedTextActivity::loop() {
@@ -324,6 +348,7 @@ void PagedTextActivity::render(RenderLock&&) {
   drawBody(fontId, body.x, body.y);  // scan pass: records codepoints only
   scope.endScanAndPrewarm();
   drawBody(fontId, body.x, body.y);
+  if (!qrUrl.empty() && currentPage == totalPages - 1) drawQrCode(bodyArea(), body);
 
   const auto labels =
       mappedInput.mapLabels(tr(STR_BACK), "", (currentPage > 0 ? "<" : ""), (currentPage + 1 < totalPages ? ">" : ""));

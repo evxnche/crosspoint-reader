@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <numeric>
 
 #include "MappedInputManager.h"
@@ -23,8 +24,10 @@
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
 #include "util/BookCacheUtils.h"
+#include "util/HighlightFile.h"
 #include "util/ImportedHighlights.h"
 #include "util/StringUtils.h"
+#include "util/TextHash.h"
 #include "util/UrlUtils.h"
 
 namespace {
@@ -35,6 +38,9 @@ constexpr const char* SYNCED_PATH = "/.crosspoint/articles_synced.txt";
 // Every downloaded article's path, one per line, oldest first.
 constexpr const char* ORDER_PATH = "/.crosspoint/articles_order.txt";
 constexpr const char* HIGHLIGHT_FEED_PATH = "/.crosspoint/reader-highlights.part";
+// What the inbox has of each book's highlights: "<hash of the file> <book path>" lines.
+constexpr const char* BACKED_UP_PATH = "/.crosspoint/highlights_backed_up.txt";
+constexpr size_t HASH_DIGITS = 8;
 constexpr size_t ORDER_CHUNK = 512;
 constexpr size_t ORDER_LINE_MAX = 256;
 constexpr const char* OPDS_SUFFIX = "/api/opds";
@@ -312,6 +318,70 @@ void ArticleSyncActivity::syncHighlights(size_t& added) {
   }
 }
 
+// Sends every book whose highlights changed. One that fails stays due for the
+// next run, and never holds up the articles.
+void ArticleSyncActivity::backUpHighlights() {
+  std::map<std::string, std::string> backedUp;  // book path -> hash
+  std::string list;
+  if (Storage.exists(BACKED_UP_PATH)) list = Storage.readFile(BACKED_UP_PATH).c_str();
+  for (size_t start = 0; start < list.size();) {
+    const size_t end = std::min(list.find('\n', start), list.size());
+    if (end - start > HASH_DIGITS + 1) {
+      backedUp[list.substr(start + HASH_DIGITS + 1, end - start - HASH_DIGITS - 1)] = list.substr(start, HASH_DIGITS);
+    }
+    start = end + 1;
+  }
+
+  const std::string url = inboxUrl(server.url, "/api/library");
+  bool changed = false;
+  bool announced = false;
+  const auto send = [&](const std::string& json) {
+    if (!announced) {
+      announced = true;
+      RenderLock lock(*this);
+      statusLine = tr(STR_HIGHLIGHTS_BACKING_UP);
+    }
+    requestUpdate(true);
+    if (pollCancel() || ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
+        ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
+      return false;
+    }
+    const bool ok = HttpDownloader::putJson(url, json, server.username, server.password);
+    changed = changed || ok;
+    return ok;
+  };
+
+  auto removed = backedUp;
+  for (const auto& book : HighlightFile::listBooks()) {
+    removed.erase(book.bookPath);
+    const std::string json = HighlightFile::readJson(book.bookPath);
+    char hash[HASH_DIGITS + 1];
+    snprintf(hash, sizeof(hash), "%08x", static_cast<unsigned>(textHash(json)));
+    if (backedUp[book.bookPath] == hash || json.empty()) continue;
+    if (!send(json)) break;
+    backedUp[book.bookPath] = hash;
+  }
+  for (const auto& [path, hash] : removed) {
+    if (HighlightFile::exists(path)) continue;  // unreadable, not deleted
+    JsonDocument doc;
+    doc["book"] = path;
+    doc["highlights"].to<JsonArray>();
+    std::string json;
+    serializeJson(doc, json);
+    if (cancel || !send(json)) break;
+    backedUp.erase(path);
+  }
+  if (!changed) return;
+
+  HalFile file;
+  if (!Storage.openFileForWrite(TAG, BACKED_UP_PATH, file)) return;
+  for (const auto& [path, hash] : backedUp) {
+    if (hash.empty()) continue;
+    const std::string line = hash + " " + path + "\n";
+    file.write(line.data(), line.size());
+  }
+}
+
 void ArticleSyncActivity::sync() {
   {
     RenderLock lock(*this);
@@ -326,6 +396,7 @@ void ArticleSyncActivity::sync() {
   size_t newClips = 0;
   syncHighlights(newClips);
   clipsAdded = newClips;
+  if (!cancel) backUpHighlights();
   if (cancel) {
     finish();
     return;
@@ -566,8 +637,7 @@ void ArticleSyncActivity::render(RenderLock&&) {
       cy += iconSize + 18;
 
       const int headingW = renderer.getTextWidth(UI_12_FONT_ID, heading, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, std::max(x, (pageWidth - headingW) / 2), cy, heading, true,
-                        EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, std::max(x, (pageWidth - headingW) / 2), cy, heading, true, EpdFontFamily::BOLD);
       cy += titleH + 10;
 
       for (const auto& line : descLines) {

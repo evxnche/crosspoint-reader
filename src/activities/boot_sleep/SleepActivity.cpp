@@ -25,6 +25,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "activities/reader/ReaderUtils.h"
+#include "components/QuoteCard.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/Logo120.h"
@@ -558,6 +559,9 @@ void SleepActivity::onEnter() {
       } else {
         return renderCustomSleepScreen();
       }
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::HIGHLIGHTS):
+      if (QuoteCard::drawSleepScreen(renderer)) return;
+      return renderDefaultSleepScreen();
     default:
       return renderDefaultSleepScreen();
   }

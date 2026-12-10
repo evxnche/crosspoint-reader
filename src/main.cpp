@@ -32,6 +32,7 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "components/QuoteCard.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
@@ -248,6 +249,17 @@ static bool loadSleepFrameBuffer() {
   return true;
 }
 
+// How long one highlight stays on the sleep screen.
+constexpr uint32_t SLEEP_HIGHLIGHT_SECONDS = 10 * 60;
+
+// Call while the SD card is still up. A saved Quick Resume frame means that the
+// panel shows the last page, not a highlight.
+static void armSleepHighlightRotation() {
+  if (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::HIGHLIGHTS && !Storage.exists(SLEEP_FRAME_FILE)) {
+    powerManager.wakeAfter(SLEEP_HIGHLIGHT_SECONDS);
+  }
+}
+
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
@@ -282,6 +294,7 @@ void enterDeepSleep(bool fromTimeout = false) {
     WiFi.mode(WIFI_OFF);
   }
 
+  armSleepHighlightRotation();
   halTiltSensor.deepSleep();
   display.deepSleep();
   Storage.prepareForDeepSleep();
@@ -334,6 +347,23 @@ void setupDisplayAndFonts(bool seamless = false) {
   sdFontSystem.begin(renderer);
 
   LOG_DBG("MAIN", "Fonts setup");
+}
+
+// A timer wake: put the next highlight on the sleep screen and sleep again,
+// leaving the saved state as the last real sleep wrote it.
+static void rotateSleepHighlight() {
+  setupDisplayAndFonts(/*seamless=*/true);
+  QuoteCard::drawSleepScreen(renderer);
+  // A press during the drawing cannot wake the device anymore, so boot for it.
+  gpio.update();
+  delay(10);
+  gpio.update();
+  if (gpio.isPressed(HalGPIO::BTN_POWER)) ESP.restart();
+  armSleepHighlightRotation();
+  halTiltSensor.deepSleep();
+  display.deepSleep();
+  Storage.prepareForDeepSleep();
+  powerManager.startDeepSleep(gpio);
 }
 
 void setup() {
@@ -434,9 +464,12 @@ void setup() {
   // light off unless Restore Light on Wake is enabled; silent maintenance
   // reboots replay the live state captured at restart, so they neither go dark
   // nor light up against the user's wake preference.
+  const bool isTimerWake = powerManager.wokeFromTimer();
   const bool restoreLightOn =
-      isSilentReboot ? silentRebootLightOn : (SETTINGS.frontlightOn != 0 && SETTINGS.frontlightRestoreOnWake != 0);
+      isSilentReboot ? silentRebootLightOn
+                     : (!isTimerWake && SETTINGS.frontlightOn != 0 && SETTINGS.frontlightRestoreOnWake != 0);
   Frontlight.begin(SETTINGS.frontlightBrightness, SETTINGS.frontlightWarmth, restoreLightOn);
+  if (isTimerWake) rotateSleepHighlight();
 
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
@@ -444,6 +477,7 @@ void setup() {
       // device; otherwise the button must still be held (ghost-wake debounce).
       if (!wakeHoldVerified && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP) {
         LOG_DBG("MAIN", "Power-button wake not held through verification, sleeping");
+        armSleepHighlightRotation();
         Storage.prepareForDeepSleep();
         powerManager.startDeepSleep(gpio);
       }

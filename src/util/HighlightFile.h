@@ -12,6 +12,7 @@ namespace HighlightFile {
 struct BookSummary {
   std::string bookPath;
   std::string title;
+  std::string author;
   uint16_t count = 0;
 };
 
@@ -20,7 +21,13 @@ struct BookSummary {
 bool load(const std::string& bookPath, std::vector<HighlightEntry>& highlights);
 
 // Saves the highlights (removing the file when the list is empty).
-bool save(const std::string& bookPath, const std::string& title, const std::vector<HighlightEntry>& highlights);
+bool save(const std::string& bookPath, const std::string& title, const std::string& author,
+          const std::vector<HighlightEntry>& highlights);
+
+bool exists(const std::string& bookPath);
+
+// The stored file of one book, as saved. Empty when missing or unreadable.
+std::string readJson(const std::string& bookPath);
 
 // Every book with at least one highlight, sorted by title.
 std::vector<BookSummary> listBooks();

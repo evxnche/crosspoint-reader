@@ -10,7 +10,7 @@
 #include "util/ImportedHighlights.h"
 
 // Home bookmark icon / More > Highlights / More > Web clips.
-// Top level has two tabs:
+// Top level has two tabs, and a Shuffle button beside them:
 //   - Highlights: books you highlighted on the reader (tap a book for full cards;
 //     tap a highlight to open the book there; Back returns to the exact scroll spot)
 //   - Web clips: passages sent from the web with source metadata + link (tap to
@@ -43,7 +43,8 @@ class HighlightsActivity final : public UiTabListActivity {
  private:
   static constexpr int TAB_HIGHLIGHTS = 0;
   static constexpr int TAB_WEB_CLIPS = 1;
-  static constexpr int TAB_COUNT = 2;
+  static constexpr int TAB_SHUFFLE = 2;  // a button: opens its own screen
+  static constexpr int TAB_COUNT = 3;
 
   int listCount() const override { return static_cast<int>(rowItems.size()); }
   int tabCount() const override { return TAB_COUNT; }

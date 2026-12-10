@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include "MappedInputManager.h"
+#include "QuoteShuffleActivity.h"
 #include "activities/ActivityManager.h"
 #include "activities/reader/EpubReaderActivity.h"
 #include "activities/reader/PagedTextActivity.h"
@@ -24,12 +25,11 @@ constexpr size_t CLIPS_PAGE_SIZE = 32;
 }  // namespace
 
 const char* HighlightsActivity::tabLabel(const int index) const {
+  if (index == TAB_SHUFFLE) return tr(STR_SHUFFLE);
   return index == TAB_WEB_CLIPS ? tr(STR_WEB_CLIPS) : tr(STR_HIGHLIGHTS);
 }
 
-fui::ListNav& HighlightsActivity::activeNav() {
-  return openBookIndex >= 0 ? bookNav : UiTabListActivity::activeNav();
-}
+fui::ListNav& HighlightsActivity::activeNav() { return openBookIndex >= 0 ? bookNav : UiTabListActivity::activeNav(); }
 
 void HighlightsActivity::onRowAction(const fui::ActionEvent& event) {
   if (openBookIndex >= 0) {
@@ -104,6 +104,11 @@ std::optional<NavRoute> HighlightsActivity::captureNavRoute() const {
 
 void HighlightsActivity::selectTab(const int tab) {
   if (tab < 0 || tab >= TAB_COUNT) return;
+  if (tab == TAB_SHUFFLE) {
+    auto shuffle = makeUniqueNoThrow<QuoteShuffleActivity>(renderer, mappedInput);
+    if (shuffle) startActivityForResult(std::move(shuffle), nullptr);
+    return;
+  }
   const int rememberedSel = tabNavs.empty() ? 0 : tabNavs[static_cast<size_t>(tab)].selected.load();
   const int rememberedTop = tabNavs.empty() ? 0 : tabNavs[static_cast<size_t>(tab)].top;
   if (tab == TAB_WEB_CLIPS) {
@@ -295,8 +300,10 @@ void HighlightsActivity::activateIndex(const int index) {
     if (clipRow < 0) return;
     const auto& clip = clips[clipRow];
     auto text = ImportedHighlights::read(clip.id);
-    if (text.empty()) return;
-    auto viewer = makeUniqueNoThrow<PagedTextActivity>(renderer, mappedInput, tr(STR_WEB_CLIPS), std::move(text));
+    ImportedHighlights::Clip parts;
+    if (text.empty() || !ImportedHighlights::read(clip.id, parts)) return;
+    auto viewer = makeUniqueNoThrow<PagedTextActivity>(renderer, mappedInput, tr(STR_WEB_CLIPS), std::move(text),
+                                                       PagedTextActivity::Content::PlainText, std::move(parts.url));
     if (viewer) startActivityForResult(std::move(viewer), nullptr);
     return;
   }
@@ -329,7 +336,7 @@ void HighlightsActivity::confirmDelete(const int index) {
     std::vector<HighlightEntry> remaining = highlights;
     remaining.erase(remaining.begin() + index);
     const auto& book = books[openBookIndex];
-    if (!HighlightFile::save(book.bookPath, book.title, remaining)) {
+    if (!HighlightFile::save(book.bookPath, book.title, book.author, remaining)) {
       LOG_ERR("HLS", "Failed to save highlights for %s", book.bookPath.c_str());
     }
     if (remaining.empty()) {

@@ -297,6 +297,42 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   return runGetSecure(url, username, password, sink) == OK;
 }
 
+bool HttpDownloader::putJson(const std::string& url, const std::string& json, const std::string& username,
+                             const std::string& password) {
+  WifiPowerSaveGuard psGuard;
+  int status = -1;
+#if defined(FREEINK_NET_WOLFSSL)
+  freeink::SecureHttpClient http;
+  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.setInsecure();
+  if (!http.begin(url)) return false;
+  http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  http.setBasicAuth(username, password);
+  http.addHeader("Content-Type", "application/json");
+  status = http.sendRequest("PUT", json);
+#else
+  esp_http_client_config_t config = {};
+  config.url = url.c_str();
+  config.method = HTTP_METHOD_PUT;
+  config.buffer_size = HTTP_RX_BUF;
+  config.buffer_size_tx = HTTP_TX_BUF;
+  config.timeout_ms = HTTP_TIMEOUT_MS;
+  config.crt_bundle_attach = esp_crt_bundle_attach;
+  esp_http_client_handle_t client = esp_http_client_init(&config);
+  if (!client) return false;
+  const std::string credentials = username + ":" + password;
+  const String authorization = "Basic " + base64::encode(credentials.c_str());
+  esp_http_client_set_header(client, "User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  esp_http_client_set_header(client, "Authorization", authorization.c_str());
+  esp_http_client_set_header(client, "Content-Type", "application/json");
+  esp_http_client_set_post_field(client, json.data(), static_cast<int>(json.size()));
+  if (esp_http_client_perform(client) == ESP_OK) status = esp_http_client_get_status_code(client);
+  esp_http_client_cleanup(client);
+#endif
+  if (status != 200) LOG_ERR("HTTP", "PUT %s answered %d", url.c_str(), status);
+  return status == 200;
+}
+
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
                                                              ProgressCallback progress, bool* cancelFlag,
                                                              const std::string& username, const std::string& password,

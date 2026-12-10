@@ -294,13 +294,16 @@ void TextSelectionActivity::saveHighlight() {
       // Touching words were glued in the source (punctuation, split tokens).
       const bool glued = samePage && words[i].row == prev.row && words[i].x <= prev.x + prev.width + 1;
       if (!hyphenBreak && !glued) entry.text.push_back(' ');
+      // A hyphen the layout added to break the word is not in the book, so the
+      // rest of the word starts where that hyphen would be.
+      if (hyphenBreak && words[i].offset + 1 == prev.offset + countCodepoints(prev.text)) entry.text.pop_back();
     }
     entry.text.append(words[i].text);
     if (entry.text.size() > HighlightEntry::MAX_TEXT_BYTES) break;  // addOrToggle trims and marks the cut
   }
 
   const bool added = HighlightFile::addOrToggle(highlights, std::move(entry));
-  if (!HighlightFile::save(bookPath, bookTitle, highlights)) {
+  if (!HighlightFile::save(bookPath, bookTitle, bookAuthor, highlights)) {
     LOG_ERR("TSEL", "Failed to save highlights for %s", bookPath.c_str());
   }
   LOG_DBG("TSEL", "Highlight %s (%zu in book)", added ? "added" : "removed", highlights.size());

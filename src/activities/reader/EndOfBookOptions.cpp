@@ -13,13 +13,17 @@
 #include "activities/Activity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/ArticleLink.h"
 #include "util/ButtonNavigator.h"
 #include "util/NextBookFinder.h"
+#include "util/QrUtils.h"
 
 namespace fui = freeink::ui;
 
 namespace {
 constexpr fui::ActionId ACTION_ROW = 1;
+constexpr int QR_SIZE = 200;
+constexpr int QR_GAP = 16;
 
 // Display name without the file extension, mirroring the file browser rows
 std::string displayName(const std::string& filename) {
@@ -36,6 +40,7 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
   }
   folder = FsHelpers::extractFolderPath(currentBookPath);
   names = NextBookFinder::findNextBooks(currentBookPath, MAX_SUGGESTIONS);
+  articleUrl = ArticleLink::read(currentBookPath);
   selector.store(0, std::memory_order_relaxed);
   if (!names.empty()) {
     // One-time app setup on the render task, before the first render/route.
@@ -170,7 +175,8 @@ void EndOfBookOptions::buildListScreen(UiScreen& screen) {
   const int listTop = subtitleY + renderer.getLineHeight(UI_10_FONT_ID) + metrics.verticalSpacing * 2;
   screen.setContentMarginFromScreen(fui::Insets{
       static_cast<int16_t>(listTop), static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
-      static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.verticalSpacing),
+      static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.verticalSpacing +
+                           articleQrHeight(renderer)),
       static_cast<int16_t>(safe.x)});
 
   // rowLabels/rowItems were built once in loadOnce() (see buildRowItems())
@@ -184,6 +190,20 @@ void EndOfBookOptions::buildListScreen(UiScreen& screen) {
   screen.list(props);
 }
 
+int EndOfBookOptions::articleQrHeight(const GfxRenderer& renderer) const {
+  // Landscape has no room for it under the list.
+  if (articleUrl.empty() || renderer.getScreenWidth() > renderer.getScreenHeight()) return 0;
+  return QR_SIZE + renderer.getLineHeight(UI_10_FONT_ID) + QR_GAP * 2;
+}
+
+void EndOfBookOptions::drawArticleQrCode(const GfxRenderer& renderer, const Rect& safe) const {
+  const int height = articleQrHeight(renderer);
+  if (height == 0) return;
+  const int top = safe.y + safe.height - height;
+  QrUtils::drawQrCode(renderer, Rect{safe.x, top, safe.width, QR_SIZE}, articleUrl);
+  UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, top + QR_SIZE + QR_GAP, tr(STR_SCAN_ARTICLE));
+}
+
 void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& input) {
   const auto& metrics = UITheme::getInstance().getMetrics();
 
@@ -192,6 +212,7 @@ void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& i
     // the previous fixed position on the 480x800 panel and scales to other resolutions.
     renderer.drawCenteredText(UI_12_FONT_ID, renderer.getScreenHeight() * 3 / 8, tr(STR_END_OF_BOOK), true,
                               EpdFontFamily::BOLD);
+    drawArticleQrCode(renderer, UITheme::getInstance().getScreenSafeArea(renderer, true, false));
     return;
   }
 
@@ -211,6 +232,8 @@ void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& i
   // rects; renderUi re-derives the device context, picking up any rotation
   // since construction (reader menu rotate).
   renderUi();
+
+  drawArticleQrCode(renderer, safe);
 
   const auto labels = input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

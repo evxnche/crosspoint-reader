@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "components/UiAppHost.h"
+#include "components/themes/BaseTheme.h"
 
 class GfxRenderer;
 class MappedInputManager;
@@ -50,6 +51,9 @@ class EndOfBookOptions : private UiAppHost {
 
   GfxRenderer& renderer;
   std::string folder;
+  // A saved article's web address, drawn as a QR code at the bottom of the
+  // screen. Render task only.
+  std::string articleUrl;
   // Written by the render task in loadOnce(), immutable afterwards; the main task only
   // reads it after isLoaded is observed true (acquire), so no further locking is needed.
   std::vector<std::string> names;
@@ -72,4 +76,7 @@ class EndOfBookOptions : private UiAppHost {
   int tappedRow = -1;
 
   std::string fullPath(size_t index) const;
+  // Height of the QR code and its caption, or 0 when there is none to draw.
+  int articleQrHeight(const GfxRenderer& renderer) const;
+  void drawArticleQrCode(const GfxRenderer& renderer, const Rect& safe) const;
 };

@@ -27,8 +27,8 @@ class TextSelectionActivity final : public Activity {
  public:
   TextSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                         std::vector<std::unique_ptr<Page>> pages, int marginLeft, int marginTop, int touchX, int touchY,
-                        std::string bookPath, std::string bookTitle, uint16_t spineIndex, float bookProgress,
-                        std::vector<HighlightEntry>& highlights)
+                        std::string bookPath, std::string bookTitle, std::string bookAuthor, uint16_t spineIndex,
+                        float bookProgress, std::vector<HighlightEntry>& highlights)
       : Activity("TextSelection", renderer, mappedInput),
         pages(std::move(pages)),
         marginLeft(marginLeft),
@@ -37,6 +37,7 @@ class TextSelectionActivity final : public Activity {
         touchY(touchY),
         bookPath(std::move(bookPath)),
         bookTitle(std::move(bookTitle)),
+        bookAuthor(std::move(bookAuthor)),
         spineIndex(spineIndex),
         bookProgress(bookProgress),
         highlights(highlights) {}
@@ -71,6 +72,7 @@ class TextSelectionActivity final : public Activity {
   const int touchY;
   const std::string bookPath;
   const std::string bookTitle;
+  const std::string bookAuthor;
   const uint16_t spineIndex;
   const float bookProgress;
   std::vector<HighlightEntry>& highlights;

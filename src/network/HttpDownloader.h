@@ -49,6 +49,12 @@ class HttpDownloader {
                        const std::string& password = "");
 
   /**
+   * Send a JSON document. True when the server accepted it.
+   */
+  static bool putJson(const std::string& url, const std::string& json, const std::string& username = "",
+                      const std::string& password = "");
+
+  /**
    * Download a file to the SD card with optional credentials.
    *
    * downgradeRedirectsToHttp rewrites followed redirect targets from https to

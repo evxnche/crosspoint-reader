@@ -13,6 +13,9 @@ inline const uint8_t bayer4x4[4][4] = {
 // Apply Bayer dithering and quantize to 4 levels (0-3)
 // Stateless - works correctly with any pixel processing order
 inline uint8_t applyBayerDither4Level(uint8_t gray, int x, int y) {
+  // Already one of the four levels: a picture dithered before it got here stays exact.
+  if (gray % 85 == 0) return gray / 85;
+
   int bayer = bayer4x4[y & 3][x & 3];
   int dither = (bayer - 8) * 5;  // Scale to +/-40 (half of quantization step 85)
 

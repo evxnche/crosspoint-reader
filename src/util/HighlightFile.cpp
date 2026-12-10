@@ -14,7 +14,7 @@ namespace {
 constexpr const char* HIGHLIGHTS_DIR = "/.crosspoint/highlights";
 constexpr const char* ELLIPSIS = "\xE2\x80\xA6";
 
-std::string highlightPath(const std::string& bookPath) {
+std::string filePath(const std::string& bookPath) {
   // Flat filename from the book path, same scheme as BookmarkUtil.
   std::string name = bookPath.empty() ? std::string() : bookPath.substr(1);
   std::replace(name.begin(), name.end(), '/', '_');
@@ -24,19 +24,29 @@ std::string highlightPath(const std::string& bookPath) {
   return std::string(HIGHLIGHTS_DIR) + "/" + name + ".json";
 }
 
+// Storage.readFile() stops at 50 KB, which a heavily marked book can pass.
+std::string readWhole(const std::string& path) {
+  HalFile file;
+  if (!Storage.exists(path.c_str()) || !Storage.openFileForRead("HLT", path, file)) return {};
+  std::string content(file.fileSize(), '\0');
+  if (file.read(content.data(), content.size()) != static_cast<int>(content.size())) return {};
+  return content;
+}
+
 bool positionLess(const HighlightEntry& a, const HighlightEntry& b) {
   return a.spineIndex != b.spineIndex ? a.spineIndex < b.spineIndex : a.start < b.start;
 }
 
 }  // namespace
 
+bool HighlightFile::exists(const std::string& bookPath) { return Storage.exists(filePath(bookPath).c_str()); }
+
+std::string HighlightFile::readJson(const std::string& bookPath) { return readWhole(filePath(bookPath)); }
+
 bool HighlightFile::load(const std::string& bookPath, std::vector<HighlightEntry>& highlights) {
   highlights.clear();
-  const std::string path = highlightPath(bookPath);
-  if (!Storage.exists(path.c_str())) return false;
-
   JsonDocument doc;
-  if (!PersistableStoreBase::readDocFromFile(path.c_str(), doc)) return false;
+  if (deserializeJson(doc, readJson(bookPath))) return false;
 
   JsonArray arr = doc["highlights"].as<JsonArray>();
   highlights.reserve(arr.size());
@@ -55,9 +65,9 @@ bool HighlightFile::load(const std::string& bookPath, std::vector<HighlightEntry
   return true;
 }
 
-bool HighlightFile::save(const std::string& bookPath, const std::string& title,
+bool HighlightFile::save(const std::string& bookPath, const std::string& title, const std::string& author,
                          const std::vector<HighlightEntry>& highlights) {
-  const std::string path = highlightPath(bookPath);
+  const std::string path = filePath(bookPath);
   if (highlights.empty()) {
     if (Storage.exists(path.c_str())) Storage.remove(path.c_str());
     return true;
@@ -66,6 +76,7 @@ bool HighlightFile::save(const std::string& bookPath, const std::string& title,
   JsonDocument doc;
   doc["book"] = bookPath;
   doc["title"] = title;
+  doc["author"] = author;
   JsonArray arr = doc["highlights"].to<JsonArray>();
   for (const auto& entry : highlights) {
     JsonObject obj = arr.add<JsonObject>();
@@ -98,10 +109,11 @@ std::vector<HighlightFile::BookSummary> HighlightFile::listBooks() {
 
     const std::string path = std::string(HIGHLIGHTS_DIR) + "/" + name;
     JsonDocument doc;
-    if (!PersistableStoreBase::readDocFromFile(path.c_str(), doc)) continue;
+    if (deserializeJson(doc, readWhole(path))) continue;
     BookSummary book;
     book.bookPath = doc["book"] | "";
     book.title = doc["title"] | "";
+    book.author = doc["author"] | "";
     book.count = static_cast<uint16_t>(doc["highlights"].as<JsonArray>().size());
     if (book.bookPath.empty() || book.count == 0) continue;
     if (book.title.empty()) {

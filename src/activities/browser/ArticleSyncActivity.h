@@ -6,7 +6,8 @@
 #include "OpdsServerStore.h"
 #include "activities/Activity.h"
 
-// Fetches saved highlights and new articles from Reader Inbox, then returns home.
+// Fetches web clips and new articles from Reader Inbox, then returns home. Book
+// highlights that changed since the last run are sent to it on the way.
 // X posts land in /Articles/X and web pages in /Articles/Web.
 //
 // The inbox is configured as an ordinary OPDS server (its URL ends in
@@ -48,6 +49,7 @@ class ArticleSyncActivity final : public Activity {
   void onWifiReady(bool connected);
   void sync();
   void syncHighlights(size_t& added);
+  void backUpHighlights();
   bool fetchPending(std::vector<Pending>& out);
   bool pollCancel();
   std::string destinationFor(const Pending& article) const;

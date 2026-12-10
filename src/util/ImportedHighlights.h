@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ImportedHighlights {
@@ -18,6 +19,17 @@ struct Summary {
 // Newest first, with a bounded number of previews in memory.
 std::vector<Summary> list(size_t offset = 0, size_t limit = 33);
 std::string read(const std::string& id);
+
+struct Clip {
+  std::string text;
+  std::string title;
+  std::string byline;  // author, site and date
+  std::string url;
+};
+bool read(const std::string& id, Clip& clip);
+
+// Calls back with the id and text size of every clip, in no particular order.
+void forEach(const std::function<void(std::string_view id, size_t textBytes)>& callback);
 bool remove(const std::string& id);
 
 // Import a complete NDJSON download, keeping any records committed before cancellation or a failure.

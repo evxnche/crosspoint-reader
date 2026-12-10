@@ -27,8 +27,8 @@ constexpr size_t PUBLISHED_BYTES = 32;
 constexpr size_t URL_BYTES = 512;
 constexpr size_t TAG_BYTES = 48;
 constexpr size_t TAG_COUNT = 8;
-constexpr size_t BODY_BYTES =
-    TEXT_BYTES + TITLE_BYTES + AUTHOR_BYTES + SITE_BYTES + PUBLISHED_BYTES + URL_BYTES + TAG_COUNT * (TAG_BYTES + 2) + 64;
+constexpr size_t BODY_BYTES = TEXT_BYTES + TITLE_BYTES + AUTHOR_BYTES + SITE_BYTES + PUBLISHED_BYTES + URL_BYTES +
+                              TAG_COUNT * (TAG_BYTES + 2) + 64;
 constexpr size_t PREVIEW_BYTES = 512;
 constexpr size_t SOURCE_BYTES = 256;
 constexpr size_t MAX_LIST_ROWS = 64;
@@ -128,7 +128,8 @@ std::string buildCardSource(const std::string_view text, const std::string_view 
   };
 
   // Skip repeating an auto-generated title that merely duplicates the opening of the clip itself.
-  const bool titleRepeatsText = !title.empty() && startsWithNoCase(text, title.substr(0, std::min<size_t>(title.size(), 24)));
+  const bool titleRepeatsText =
+      !title.empty() && startsWithNoCase(text, title.substr(0, std::min<size_t>(title.size(), 24)));
   if (!title.empty() && !titleRepeatsText) appendMeta(title);
   if (!author.empty() && !containsNoCase(meta, author)) appendMeta(author);
   const bool siteMatchesHost =
@@ -225,8 +226,9 @@ bool newer(const RankedId& a, const RankedId& b) {
   return a.view() > b.view();
 }
 
-void newestBefore(std::vector<RankedId>& ranked, const size_t count, const RankedId* before) {
-  ranked.clear();
+// Visits every record file, opened at its start. Dismissed records are included.
+template <typename Visit>
+void forEachRecord(Visit&& visit) {
   auto dir = Storage.open(DIRECTORY);
   if (!dir || !dir.isDirectory()) return;
 
@@ -239,15 +241,22 @@ void newestBefore(std::vector<RankedId>& ranked, const size_t count, const Ranke
     if (filename.size() != ID_BYTES + FILE_EXTENSION.size() || !filename.ends_with(FILE_EXTENSION) || !isId(id)) {
       continue;
     }
+    visit(id, entry);
+  }
+}
+
+void newestBefore(std::vector<RankedId>& ranked, const size_t count, const RankedId* before) {
+  ranked.clear();
+  forEachRecord([&](const std::string_view id, HalFile& entry) {
     RankedId item{};
-    if (entry.read(&item.savedAt, sizeof(item.savedAt)) != sizeof(item.savedAt)) continue;
+    if (entry.read(&item.savedAt, sizeof(item.savedAt)) != sizeof(item.savedAt)) return;
     std::copy(id.begin(), id.end(), item.id.begin());
-    if (before && !newer(*before, item)) continue;
+    if (before && !newer(*before, item)) return;
     const auto position = std::lower_bound(ranked.begin(), ranked.end(), item, newer) - ranked.begin();
-    if (static_cast<size_t>(position) >= count || isDeleted(id)) continue;
+    if (static_cast<size_t>(position) >= count || isDeleted(id)) return;
     if (ranked.size() == count) ranked.pop_back();
     ranked.insert(ranked.begin() + position, item);
-  }
+  });
 }
 
 struct RecordLengths {
@@ -255,11 +264,32 @@ struct RecordLengths {
   uint16_t text;
 };
 
-bool openRecord(const std::string_view id, HalFile& file, RecordLengths& sizes) {
-  if (!isId(id) || isDeleted(id) || !Storage.openFileForRead(TAG, pathFor(id, FILE_EXTENSION), file)) return false;
+bool readLengths(HalFile& file, RecordLengths& sizes) {
   return file.seekSet(sizeof(uint64_t)) && file.read(&sizes.source, sizeof(sizes.source)) == sizeof(sizes.source) &&
          file.read(&sizes.text, sizeof(sizes.text)) == sizeof(sizes.text) && sizes.source <= SOURCE_BYTES &&
          sizes.text > 0 && sizes.text <= TEXT_BYTES;
+}
+
+bool openRecord(const std::string_view id, HalFile& file, RecordLengths& sizes) {
+  return isId(id) && !isDeleted(id) && Storage.openFileForRead(TAG, pathFor(id, FILE_EXTENSION), file) &&
+         readLengths(file, sizes);
+}
+
+// The display text of a record: the passage, then its source lines.
+std::string readBody(const std::string_view id, size_t& textBytes) {
+  HalFile file;
+  RecordLengths sizes{};
+  if (!openRecord(id, file, sizes)) return {};
+  const size_t contentStart = file.position() + sizes.source;
+  const size_t fileSize = file.fileSize();
+  if (fileSize < contentStart + sizes.text || fileSize - contentStart > BODY_BYTES || !file.seekSet(contentStart)) {
+    return {};
+  }
+
+  std::string body(fileSize - contentStart, '\0');
+  if (file.read(body.data(), body.size()) != static_cast<int>(body.size())) return {};
+  textBytes = sizes.text;
+  return body;
 }
 
 }  // namespace
@@ -301,18 +331,35 @@ std::vector<ImportedHighlights::Summary> ImportedHighlights::list(size_t offset,
 }
 
 std::string ImportedHighlights::read(const std::string& id) {
-  HalFile file;
-  RecordLengths sizes{};
-  if (!openRecord(id, file, sizes)) return {};
-  const size_t contentStart = file.position() + sizes.source;
-  const size_t fileSize = file.fileSize();
-  if (fileSize < contentStart + sizes.text || fileSize - contentStart > BODY_BYTES || !file.seekSet(contentStart)) {
-    return {};
-  }
+  size_t textBytes = 0;
+  return readBody(id, textBytes);
+}
 
-  std::string body(fileSize - contentStart, '\0');
-  if (file.read(body.data(), body.size()) != static_cast<int>(body.size())) return {};
-  return body;
+bool ImportedHighlights::read(const std::string& id, Clip& clip) {
+  size_t textBytes = 0;
+  std::string body = readBody(id, textBytes);
+  if (body.empty()) return false;
+
+  clip = {};
+  std::string_view footer = std::string_view(body).substr(textBytes);
+  while (!footer.empty()) {
+    const size_t end = std::min(footer.find('\n'), footer.size());
+    const std::string_view line = footer.substr(0, end);
+    footer.remove_prefix(std::min(end + 1, footer.size()));
+    if (line.empty() || line.front() == '#') continue;
+    auto& field = line.starts_with("http") ? clip.url : clip.title.empty() ? clip.title : clip.byline;
+    field = line;
+  }
+  body.resize(textBytes);
+  clip.text = std::move(body);
+  return true;
+}
+
+void ImportedHighlights::forEach(const std::function<void(std::string_view id, size_t textBytes)>& callback) {
+  forEachRecord([&callback](const std::string_view id, HalFile& entry) {
+    RecordLengths sizes{};
+    if (!isDeleted(id) && readLengths(entry, sizes)) callback(id, sizes.text);
+  });
 }
 
 bool ImportedHighlights::remove(const std::string& id) {

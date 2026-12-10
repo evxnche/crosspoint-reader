@@ -379,7 +379,8 @@ bool EpubReaderActivity::startTextSelection() {
   startActivityForResult(
       std::make_unique<TextSelectionActivity>(renderer, mappedInput, std::move(pages), currentPageLinkMarginLeft,
                                               currentPageLinkMarginTop, x, y, epub->getPath(), epub->getTitle(),
-                                              static_cast<uint16_t>(currentSpineIndex), progress, highlights),
+                                              epub->getAuthor(), static_cast<uint16_t>(currentSpineIndex), progress,
+                                              highlights),
       [this, startPage](const ActivityResult& result) {
         if (!result.isCancelled) {
           if (const auto* pageResult = std::get_if<PageResult>(&result.data)) {

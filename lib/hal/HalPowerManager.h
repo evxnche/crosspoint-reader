@@ -42,6 +42,12 @@ class HalPowerManager {
   // Should be called inside main loop() to handle the currentLockMode
   void startDeepSleep(HalGPIO& gpio) const;
 
+  // Also wake from the next deep sleep after this long. Boards that cut their
+  // own power to sleep stay off instead.
+  void wakeAfter(uint32_t seconds) const;
+  // True when this boot is such a wake.
+  bool wokeFromTimer() const;
+
   // Get battery percentage (range 0-100)
   uint16_t getBatteryPercentage() const;
 
