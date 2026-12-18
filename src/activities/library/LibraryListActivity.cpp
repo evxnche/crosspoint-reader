@@ -677,6 +677,8 @@ bool LibraryListActivity::recordMatches(const library::ClixRecord& record, const
 void LibraryListActivity::LiveSearch::update(const std::string& text) {
   rows = 0;
   matches = 0;
+  // Read the names as the keyboard opens, not on the first key press.
+  owner.loadArticles();
   const std::string needle = library::fold(text, /*stripArticle=*/true);
   if (needle.empty()) return;
 
@@ -697,7 +699,6 @@ void LibraryListActivity::LiveSearch::update(const std::string& text) {
     }
   }
 
-  owner.loadArticles();
   for (size_t i = 0; i < owner.articleStarts.size(); ++i) {
     if (!library::matchesQuery(owner.articleFold(i), needle)) continue;
     matches++;
