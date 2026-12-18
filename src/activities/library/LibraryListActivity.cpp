@@ -1,6 +1,7 @@
 #include "LibraryListActivity.h"
 
 #include <FreeInkUIIcon.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -191,7 +192,9 @@ void LibraryListActivity::refreshOverlap() {
 
 void LibraryListActivity::openSelectedBook() {
   std::string path;
-  if (selectedEntry() < pinnedCount()) {
+  if (const std::string* article = articleHitFor(selectedEntry())) {
+    path = *article;
+  } else if (selectedEntry() < pinnedCount()) {
     const auto& books = RECENT_BOOKS.getBooks();
     if (selectedEntry() >= static_cast<int>(books.size())) return;
     path = books[static_cast<size_t>(selectedEntry())].path;
@@ -254,7 +257,11 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
   std::string path;
   std::string title;
   const bool isStoreRow = entry < pinnedCount();
-  if (isStoreRow) {
+  if (const std::string* article = articleHitFor(entry)) {
+    std::string author;
+    path = *article;
+    rowTextFor(entry, title, author);
+  } else if (isStoreRow) {
     const auto& books = RECENT_BOOKS.getBooks();
     if (entry >= static_cast<int>(books.size())) return;
     path = books[static_cast<size_t>(entry)].path;
@@ -361,6 +368,13 @@ void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const 
 }
 
 void LibraryListActivity::promptDeleteBook(const int entry) {
+  if (const std::string* article = articleHitFor(entry)) {
+    std::string title;
+    std::string author;
+    rowTextFor(entry, title, author);
+    promptDeleteBookByPath(*article, title);
+    return;
+  }
   if (!index.isOpen() || entry < 0 || entry >= bookRowCount()) return;
   const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
   if (ordinal == 0xFFFF) return;
@@ -432,7 +446,7 @@ void LibraryListActivity::openSearch() {
     query = std::get<KeyboardResult>(result.data).text;
     applyFilter();
     auto& nav = activeNav();
-    if (!query.empty() && filteredCount == 0 && !degraded) {
+    if (!query.empty() && bookRowCount() == 0 && !degraded) {
       // Up from the tab bar reopens Search even with no results.
       nav.selected = 0;
     } else {
@@ -486,7 +500,7 @@ fui::TabIndicator LibraryListActivity::tabIndicator(const int index) const {
 }
 
 int LibraryListActivity::bookRowCount() const {
-  if (!query.empty()) return static_cast<int>(filteredCount);
+  if (!query.empty()) return static_cast<int>(filteredCount + articleHits.size());
   // Pinned books already in the index are skipped below the pins, not doubled;
   // pinned books the index missed still show, so the difference stays split.
   const int pinned = pinnedCount();
@@ -516,6 +530,9 @@ int LibraryListActivity::rowFor(const int entry) const {
 bool LibraryListActivity::groupable() const { return !degraded && !isRecentSort(sortOrder) && bookRowCount() > 0; }
 
 uint32_t LibraryListActivity::titleInitialFor(const int entry) {
+  if (const std::string* article = articleHitFor(entry)) {
+    return library::foldedGroupInitial(library::fold(articleStem(*article), /*stripArticle=*/true));
+  }
   const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
   library::ClixRecord record{};
   if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) return 0;
@@ -605,6 +622,7 @@ void LibraryListActivity::applyFilter() {
   groupCount = 0;
   filtered.reset();
   filteredCount = 0;
+  articleHits.clear();
   filterFailed = false;
   // The header shows the active query in place of the screen title, so the
   // reader can see what narrowed the list without reopening the keyboard.
@@ -614,6 +632,7 @@ void LibraryListActivity::applyFilter() {
   // Folded the same way the stored folds were, articles removed included —
   // otherwise "the hobbit" searches for a word no record contains.
   const std::string needle = library::fold(query, /*stripArticle=*/true);
+  findArticles(needle);
   const int total = static_cast<int>(index.bookCount());
   if (total <= 0) return;
 
@@ -647,6 +666,42 @@ void LibraryListActivity::applyFilter() {
   filteredCount = matchCount;
 }
 
+// The index leaves /Articles out, so search reads those folders' file names,
+// which ArticleSync makes from each article's title.
+void LibraryListActivity::findArticles(const std::string& needle) {
+  static constexpr const char* ARTICLE_DIRS[] = {"/Articles/Web", "/Articles/X"};
+  articleHits.reserve(16);
+  char name[128];
+  for (const char* folder : ARTICLE_DIRS) {
+    HalFile dir = Storage.open(folder);
+    if (!dir || !dir.isDirectory()) continue;
+    dir.rewindDirectory();
+    for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      if (entry.isDirectory()) continue;
+      name[0] = '\0';
+      entry.getName(name, sizeof(name));
+      const std::string_view file(name);
+      if (file.empty() || file.front() == '.' || !FsHelpers::hasEpubExtension(file)) continue;
+      if (!library::matchesQuery(library::fold(articleStem(file), /*stripArticle=*/true), needle)) continue;
+      articleHits.push_back(library::joinLibraryPath(folder, file));
+    }
+  }
+}
+
+const std::string* LibraryListActivity::articleHitFor(const int entry) const {
+  if (query.empty() || entry < static_cast<int>(filteredCount)) return nullptr;
+  const size_t hit = static_cast<size_t>(entry) - filteredCount;
+  return hit < articleHits.size() ? &articleHits[hit] : nullptr;
+}
+
+std::string LibraryListActivity::articleStem(const std::string_view path) {
+  const size_t slash = path.rfind('/');
+  std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
+  const size_t dot = name.rfind('.');
+  if (dot != std::string_view::npos && dot > 0) name = name.substr(0, dot);
+  return std::string(name);
+}
+
 void LibraryListActivity::searchActionTrampoline(const fui::ActionEvent&, void* user) {
   static_cast<LibraryListActivity*>(user)->openSearch();
 }
@@ -662,6 +717,11 @@ bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::s
   title.clear();
   author.clear();
   if (fileName) fileName->clear();
+  if (const std::string* article = articleHitFor(entry)) {
+    title = articleStem(*article);
+    if (fileName) *fileName = *article;
+    return true;
+  }
   if (entry < pinnedCount()) {
     const auto& books = RECENT_BOOKS.getBooks();
     if (entry < 0 || entry >= static_cast<int>(books.size())) return false;

@@ -103,10 +103,21 @@ bool QuoteDeck::nextForSleep(Quote& quote) {
   if (deck.cards.empty()) return false;
 
   auto seen = loadSeen();
-  const auto pick = [&deck, &seen]() -> int {
+  // Web clips are few next to book highlights, so they take every other turn.
+  bool hasClip = false;
+  bool hasHighlight = false;
+  bool lastWasClip = false;
+  for (const auto& card : deck.cards) {
+    (card.book == CLIP ? hasClip : hasHighlight) = true;
+    if (!seen.empty() && card.hash == seen.back()) lastWasClip = card.book == CLIP;
+  }
+  const bool wantClip = hasClip && (!hasHighlight || !lastWasClip);
+
+  const auto pick = [&deck, &seen, wantClip]() -> int {
     std::vector<uint16_t> fresh;
     fresh.reserve(deck.cards.size());
     for (size_t i = 0; i < deck.cards.size(); ++i) {
+      if ((deck.cards[i].book == CLIP) != wantClip) continue;
       if (std::find(seen.begin(), seen.end(), deck.cards[i].hash) == seen.end()) fresh.push_back(i);
     }
     return fresh.empty() ? -1 : fresh[random(fresh.size())];
@@ -114,8 +125,17 @@ bool QuoteDeck::nextForSleep(Quote& quote) {
 
   int index = pick();
   if (index < 0) {
-    // All shown: start over, without repeating the one on screen now.
-    if (seen.size() > 1) seen.erase(seen.begin(), seen.end() - 1);
+    // Every card of this kind was shown: start its round over, without
+    // repeating the one on screen now. Hashes of cards no longer on the card go too.
+    const uint32_t onScreen = seen.empty() ? 0 : seen.back();
+    seen.erase(std::remove_if(seen.begin(), seen.end(),
+                              [&deck, onScreen, wantClip](const uint32_t hash) {
+                                if (hash == onScreen) return false;
+                                const auto card = std::find_if(deck.cards.begin(), deck.cards.end(),
+                                                               [hash](const Card& c) { return c.hash == hash; });
+                                return card == deck.cards.end() || (card->book == CLIP) == wantClip;
+                              }),
+               seen.end());
     index = std::max(0, pick());
   }
   if (!deck.load(index, quote)) return false;

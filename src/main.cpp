@@ -250,7 +250,7 @@ static bool loadSleepFrameBuffer() {
 }
 
 // How long one highlight stays on the sleep screen.
-constexpr uint32_t SLEEP_HIGHLIGHT_SECONDS = 10 * 60;
+constexpr uint32_t SLEEP_HIGHLIGHT_SECONDS = 30 * 60;
 
 // Call while the SD card is still up. A saved Quick Resume frame means that the
 // panel shows the last page, not a highlight.

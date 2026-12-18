@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "RecentBooksStore.h"
@@ -103,6 +104,11 @@ class LibraryListActivity final : public UiTabListActivity {
 
   // Data
   void applyFilter();
+  void findArticles(const std::string& needle);
+  // An active search lists articleHits after the index matches; this is the
+  // path for such an entry, or nullptr.
+  const std::string* articleHitFor(int entry) const;
+  static std::string articleStem(std::string_view path);
   int bookRowCount() const;
   int rowFor(int entry) const;
   // fileName, when asked for, is the on-card name the row's icon derives from
@@ -157,6 +163,9 @@ class LibraryListActivity final : public UiTabListActivity {
   std::string headerSearchTitle;
   std::unique_ptr<uint16_t[]> filtered;
   uint16_t filteredCount = 0;
+  // Saved articles and posts whose file names match the query. Only matches
+  // are held, so this stays small next to the index.
+  std::vector<std::string> articleHits;
   bool filterFailed = false;
 
   // One start row per group. Grouping is only offered for the sorted <=512-book

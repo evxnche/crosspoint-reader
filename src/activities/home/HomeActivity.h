@@ -92,6 +92,8 @@ class HomeActivity final : public Activity {
   void markItemUnread(int itemIndex);
   void moveItemToReading(int itemIndex);
   void markItemFinished(int itemIndex);
+  void promptDeleteItem(int itemIndex, const std::string& title);
+  void deleteItem(const std::string& path);
   const ReadingEntry* entryFor(const Item& item) const;
 
   // Layout

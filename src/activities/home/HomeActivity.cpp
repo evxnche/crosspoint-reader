@@ -7,6 +7,7 @@
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Pdf.h>
@@ -20,6 +21,7 @@
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/book.h"
 #include "fontIds.h"
@@ -700,45 +702,56 @@ void HomeActivity::showRowMenu(const int visibleIndex) {
   char opt0[48];
   char opt1[48];
   char opt2[48];
-  const char* options[3] = {};
+  char opt3[48];
+  const char* options[4] = {};
   int optCount = 0;
 
-  enum class Action : uint8_t { Unread, ToReading, Finished, Cancel };
-  Action actions[3] = {};
+  enum class Action : uint8_t { Unread, ToReading, Finished, Delete, Cancel };
+  Action actions[4] = {};
 
   if (isFinished) {
     lowerCopy(tr(STR_MARK_AS_UNREAD), opt0, sizeof(opt0));
     lowerCopy(tr(STR_MOVE_TO_READING), opt1, sizeof(opt1));
-    lowerCopy(tr(STR_CANCEL), opt2, sizeof(opt2));
+    lowerCopy(tr(STR_DELETE), opt2, sizeof(opt2));
+    lowerCopy(tr(STR_CANCEL), opt3, sizeof(opt3));
     options[0] = opt0;
     actions[0] = Action::Unread;
     options[1] = opt1;
     actions[1] = Action::ToReading;
     options[2] = opt2;
-    actions[2] = Action::Cancel;
-    optCount = 3;
+    actions[2] = Action::Delete;
+    options[3] = opt3;
+    actions[3] = Action::Cancel;
+    optCount = 4;
   } else if (isOpened) {
     lowerCopy(tr(STR_MARK_AS_UNREAD), opt0, sizeof(opt0));
     lowerCopy(tr(STR_MARK_AS_FINISHED), opt1, sizeof(opt1));
-    lowerCopy(tr(STR_CANCEL), opt2, sizeof(opt2));
+    lowerCopy(tr(STR_DELETE), opt2, sizeof(opt2));
+    lowerCopy(tr(STR_CANCEL), opt3, sizeof(opt3));
     options[0] = opt0;
     actions[0] = Action::Unread;
     options[1] = opt1;
     actions[1] = Action::Finished;
     options[2] = opt2;
-    actions[2] = Action::Cancel;
-    optCount = 3;
+    actions[2] = Action::Delete;
+    options[3] = opt3;
+    actions[3] = Action::Cancel;
+    optCount = 4;
   } else {
     lowerCopy(tr(STR_MARK_AS_FINISHED), opt0, sizeof(opt0));
-    lowerCopy(tr(STR_CANCEL), opt1, sizeof(opt1));
+    lowerCopy(tr(STR_DELETE), opt1, sizeof(opt1));
+    lowerCopy(tr(STR_CANCEL), opt2, sizeof(opt2));
     options[0] = opt0;
     actions[0] = Action::Finished;
     options[1] = opt1;
-    actions[1] = Action::Cancel;
-    optCount = 2;
+    actions[1] = Action::Delete;
+    options[2] = opt2;
+    actions[2] = Action::Cancel;
+    optCount = 3;
   }
 
-  popup.show(titleBuf, options, optCount, 0, [this, itemIndex, actions, optCount](const int choice) {
+  const std::string title = titleBuf;
+  popup.show(titleBuf, options, optCount, 0, [this, itemIndex, actions, optCount, title](const int choice) {
     if (choice < 0 || choice >= optCount) return;
     switch (actions[choice]) {
       case Action::Unread:
@@ -749,6 +762,9 @@ void HomeActivity::showRowMenu(const int visibleIndex) {
         break;
       case Action::Finished:
         markItemFinished(itemIndex);
+        break;
+      case Action::Delete:
+        promptDeleteItem(itemIndex, title);
         break;
       case Action::Cancel:
         break;
@@ -827,6 +843,57 @@ void HomeActivity::markItemFinished(const int itemIndex) {
     selected = -1;
     fillPageInfo();
   }
+}
+
+void HomeActivity::promptDeleteItem(const int itemIndex, const std::string& title) {
+  if (itemIndex < 0 || itemIndex >= static_cast<int>(items.size())) return;
+  const std::string path = pathOf(items[itemIndex]);
+  auto confirmation =
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE) + std::string("? "), title);
+  if (!confirmation) {
+    LOG_ERR(TAG, "OOM: delete confirmation");
+    return;
+  }
+  startActivityForResult(std::move(confirmation), [this, path](const ActivityResult& result) {
+    // No row stays selected, so a button release left over from the dialog cannot open one.
+    selected = -1;
+    if (!result.isCancelled) deleteItem(path);
+    requestUpdate(true);
+  });
+}
+
+// Removes the file, its cache and its reading-log line. Synced articles stay
+// listed in articles_synced.txt, so Get New does not download them again.
+void HomeActivity::deleteItem(const std::string& path) {
+  RenderLock lock(*this);
+  const auto found =
+      std::find_if(items.begin(), items.end(), [this, &path](const Item& item) { return path == pathOf(item); });
+  if (found == items.end()) return;
+  const bool inLibrary = found->kind == Kind::Book || found->kind == Kind::Document;
+
+  LOG_INF(TAG, "Deleting %s", path.c_str());
+  clearBookCache(path);
+  if (!Storage.remove(path.c_str())) {
+    LOG_ERR(TAG, "Cannot delete %s", path.c_str());
+    return;
+  }
+  RECENT_BOOKS.removeByPath(path);
+  if (APP_STATE.openEpubPath == path) {
+    APP_STATE.openEpubPath.clear();
+    APP_STATE.saveToFile();
+  }
+  if (inLibrary) library::markLibraryIndexDirty();
+
+  const int logIndex = log.find(path);
+  if (logIndex >= 0) {
+    log.entries.erase(log.entries.begin() + logIndex);
+    if (!log.save()) LOG_ERR(TAG, "Failed to save reading log");
+  }
+  items.erase(found);
+  linkLog();
+  rebuildVisible();
+  currentPage = std::min(currentPage, pageCount() - 1);
+  fillPageInfo();
 }
 
 // Title, author and reading time for the rows about to be shown, looked up
