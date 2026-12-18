@@ -414,6 +414,7 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
         clearBookCache(path);
         if (!Storage.remove(path.c_str())) LOG_ERR("LIB", "cannot delete %s", path.c_str());
         if (RECENT_BOOKS.removeByPath(path)) RECENT_BOOKS.saveToFile();
+        articlesLoaded = false;
         GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
         rebuildIndex();
       }
@@ -440,10 +441,17 @@ void LibraryListActivity::openSearch() {
     LOG_ERR("LIB", "OOM: search keyboard");
     return;
   }
+  keyboard->setSuggestions(&liveSearch);
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     swallowHeldReleases();
     if (result.isCancelled) return;
-    query = std::get<KeyboardResult>(result.data).text;
+    const auto& typed = std::get<KeyboardResult>(result.data);
+    if (typed.suggestion >= 0 && typed.suggestion < liveSearch.count()) {
+      const std::string path = liveSearch.path(typed.suggestion);
+      openBookByPath(path);
+      return;
+    }
+    query = typed.text;
     applyFilter();
     auto& nav = activeNav();
     if (!query.empty() && bookRowCount() == 0 && !degraded) {
@@ -649,28 +657,77 @@ void LibraryListActivity::applyFilter() {
     const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(row));
     library::ClixRecord record{};
     if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) continue;
-    if (library::matchesQuery(std::string_view(record.fold, record.foldLen), needle)) {
-      matches[matchCount++] = static_cast<uint16_t>(row);
-      continue;
-    }
-    // The stored fold covers the title only, so the author has to be read and
-    // folded here. That is the search most worth having: the reader who knows
-    // the author usually also knows where the book is, while "emily" finding
-    // Alice Hunter is the case the shelf exists to answer.
-    author.clear();
-    if (index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle)) {
-      matches[matchCount++] = static_cast<uint16_t>(row);
-    }
+    if (recordMatches(record, needle, author)) matches[matchCount++] = static_cast<uint16_t>(row);
   }
   filtered = std::move(matches);
   filteredCount = matchCount;
 }
 
+bool LibraryListActivity::recordMatches(const library::ClixRecord& record, const std::string& needle,
+                                        std::string& author) {
+  if (library::matchesQuery(std::string_view(record.fold, record.foldLen), needle)) return true;
+  // The stored fold covers the title only, so the author has to be read and
+  // folded here. That is the search most worth having: the reader who knows
+  // the author usually also knows where the book is, while "emily" finding
+  // Alice Hunter is the case the shelf exists to answer.
+  author.clear();
+  return index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle);
+}
+
+void LibraryListActivity::LiveSearch::update(const std::string& text) {
+  rows = 0;
+  matches = 0;
+  const std::string needle = library::fold(text, /*stripArticle=*/true);
+  if (needle.empty()) return;
+
+  if (owner.index.isOpen()) {
+    std::string author;
+    const int total = static_cast<int>(owner.index.bookCount());
+    for (int row = 0; row < total; row++) {
+      const uint16_t ordinal = owner.index.ordinalForRow(owner.sortOrder, static_cast<uint16_t>(row));
+      library::ClixRecord record{};
+      if (ordinal == 0xFFFF || !owner.index.readRecord(ordinal, record)) continue;
+      if (!owner.recordMatches(record, needle, author)) continue;
+      matches++;
+      if (rows == MAX_ROWS) continue;
+      std::string& label = labels[rows];
+      if (!owner.index.readTitle(record, label) || label.empty()) owner.index.readName(record, label);
+      if (!owner.index.readPath(record, paths[rows])) continue;
+      rows++;
+    }
+  }
+
+  owner.loadArticles();
+  for (size_t i = 0; i < owner.articleStarts.size(); ++i) {
+    if (!library::matchesQuery(owner.articleFold(i), needle)) continue;
+    matches++;
+    if (rows == MAX_ROWS) continue;
+    paths[rows] = owner.articlePath(i);
+    labels[rows] = articleStem(paths[rows]);
+    rows++;
+  }
+}
+
 // The index leaves /Articles out, so search reads those folders' file names,
 // which ArticleSync makes from each article's title.
 void LibraryListActivity::findArticles(const std::string& needle) {
-  static constexpr const char* ARTICLE_DIRS[] = {"/Articles/Web", "/Articles/X"};
+  loadArticles();
   articleHits.reserve(16);
+  for (size_t i = 0; i < articleStarts.size(); ++i) {
+    if (library::matchesQuery(articleFold(i), needle)) articleHits.emplace_back(articlePath(i));
+  }
+}
+
+void LibraryListActivity::loadArticles() {
+  if (articlesLoaded) return;
+  articlesLoaded = true;
+  static constexpr const char* ARTICLE_DIRS[] = {"/Articles/Web", "/Articles/X"};
+  static constexpr size_t NAMES_RESERVE = 96 * 1024;
+  static constexpr size_t ARTICLES_RESERVE = 512;
+  articleNames.clear();
+  articleNames.reserve(NAMES_RESERVE);
+  articleStarts.clear();
+  articleStarts.reserve(ARTICLES_RESERVE);
   char name[128];
   for (const char* folder : ARTICLE_DIRS) {
     HalFile dir = Storage.open(folder);
@@ -682,8 +739,11 @@ void LibraryListActivity::findArticles(const std::string& needle) {
       entry.getName(name, sizeof(name));
       const std::string_view file(name);
       if (file.empty() || file.front() == '.' || !FsHelpers::hasEpubExtension(file)) continue;
-      if (!library::matchesQuery(library::fold(articleStem(file), /*stripArticle=*/true), needle)) continue;
-      articleHits.push_back(library::joinLibraryPath(folder, file));
+      articleStarts.push_back(static_cast<uint32_t>(articleNames.size()));
+      articleNames += library::joinLibraryPath(folder, file);
+      articleNames.push_back('\0');
+      articleNames += library::fold(articleStem(file), /*stripArticle=*/true);
+      articleNames.push_back('\0');
     }
   }
 }

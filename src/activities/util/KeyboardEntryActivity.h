@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "KeyboardSuggestions.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
@@ -32,8 +33,11 @@ class KeyboardEntryActivity : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return true; }
+  // Lists live results under the text field; tapping one finishes with its row.
+  void setSuggestions(KeyboardSuggestions* source) { suggestions = source; }
 
  private:
+  static constexpr int SUGGESTION_ROW_H = 48;
   std::string title;
   std::string text;
   size_t maxLength;
@@ -100,10 +104,20 @@ class KeyboardEntryActivity : public Activity {
   // on dual-core targets.
   std::atomic<bool> interactionsReady{false};
 
+  KeyboardSuggestions* suggestions = nullptr;
+  std::string suggestedText;  // the text the suggestions were last computed for
+  // Where render() put the result rows, for loop()'s tap test.
+  std::atomic<int16_t> suggestionsTop{0};
+  std::atomic<uint8_t> suggestionRows{0};
+
   int delPressCount = 0;
   bool hintVisible = false;
   unsigned long hintShowTime = 0;
 
+  void handleInput();
+  void refreshSuggestions();
+  void drawSuggestions(int top, int bottom, int margin);
+  int suggestionRowAt(int y) const;
   void onComplete(std::string text);
   void onCancel();
   bool cursorPositionFromPoint(int x, int y, size_t& position) const;

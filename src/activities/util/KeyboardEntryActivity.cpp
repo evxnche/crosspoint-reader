@@ -141,6 +141,8 @@ void KeyboardEntryActivity::onEnter() {
   touchRouter.holdMs = TOUCH_LONG_PRESS_MS;
   touchRouter.overrideHoldMs = TOUCH_DEL_LONG_PRESS_MS;
   interactionsReady = false;
+  suggestionRows = 0;
+  refreshSuggestions();
   requestUpdate();
 }
 
@@ -522,8 +524,39 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
 }
 
 void KeyboardEntryActivity::loop() {
+  handleInput();
+  if (suggestions && text != suggestedText) {
+    refreshSuggestions();
+    requestUpdate();
+  }
+}
+
+void KeyboardEntryActivity::refreshSuggestions() {
+  if (!suggestions) return;
+  RenderLock lock(*this);
+  suggestedText = text;
+  suggestions->update(text);
+}
+
+int KeyboardEntryActivity::suggestionRowAt(const int y) const {
+  const int top = suggestionsTop;
+  const int rows = suggestionRows;
+  if (rows == 0 || y < top || y >= top + rows * SUGGESTION_ROW_H) return -1;
+  return (y - top) / SUGGESTION_ROW_H;
+}
+
+void KeyboardEntryActivity::handleInput() {
   int tx = 0;
   int ty = 0;
+
+  if (suggestions && mappedInput.wasScreenTapped(tx, ty)) {
+    const int row = suggestionRowAt(ty);
+    if (row >= 0) {
+      setResult(KeyboardResult{text, row});
+      finish();
+      return;
+    }
+  }
 
   size_t touchedCursorPos = 0;
   if (mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos)) {
@@ -913,7 +946,10 @@ void KeyboardEntryActivity::render(RenderLock&&) {
     tipCount = 1 + (inputType == InputType::Url ? 1 : 0) + (!text.empty() ? 1 : 0);
   }
 
-  if (tipCount > 0) {
+  suggestionRows = 0;
+  if (suggestions && !text.empty() && !cursorMode && !urlPanel) {
+    drawSuggestions(underlineBottom, kbRect.y, effectiveMargin);
+  } else if (tipCount > 0) {
     int y = (underlineBottom + kbRect.y) / 2 - (tipCount + 1) * tipsLh / 2;
     drawTip(tr(STR_KB_TIPS), y);
     y += tipsLh;
@@ -996,6 +1032,34 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   GUI.drawSideButtonHints(renderer, ">", "<");
 
   renderer.displayBuffer();
+}
+
+// One line per result, then how many more OK lists. Rows that do not fit
+// above the keys are counted with the rest.
+void KeyboardEntryActivity::drawSuggestions(const int top, const int bottom, const int margin) {
+  const int width = renderer.getScreenWidth() - 2 * margin;
+  const int total = suggestions->total();
+  if (total == 0) {
+    const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
+    renderer.drawCenteredText(UI_12_FONT_ID, top + (bottom - top - lineH) / 2, tr(STR_LIBRARY_NO_RESULTS), true);
+    return;
+  }
+  const int moreH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int rows = std::max(0, std::min(suggestions->count(), (bottom - top - moreH) / SUGGESTION_ROW_H));
+  const int textY = (SUGGESTION_ROW_H - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
+  for (int i = 0; i < rows; ++i) {
+    const int y = top + i * SUGGESTION_ROW_H;
+    const std::string label = renderer.truncatedText(UI_12_FONT_ID, suggestions->label(i), width);
+    renderer.drawText(UI_12_FONT_ID, margin, y + textY, label.c_str());
+    renderer.drawLine(margin, y + SUGGESTION_ROW_H - 1, margin + width, y + SUGGESTION_ROW_H - 1);
+  }
+  if (total > rows) {
+    char more[64];
+    snprintf(more, sizeof(more), tr(STR_SEARCH_MORE_MATCHES), total - rows);
+    renderer.drawText(SMALL_FONT_ID, margin, top + rows * SUGGESTION_ROW_H + 4, more);
+  }
+  suggestionsTop = static_cast<int16_t>(top);
+  suggestionRows = static_cast<uint8_t>(rows);
 }
 
 void KeyboardEntryActivity::onComplete(std::string text) {

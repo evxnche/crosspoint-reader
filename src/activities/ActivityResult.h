@@ -15,6 +15,7 @@ struct WifiResult {
 
 struct KeyboardResult {
   std::string text;
+  int suggestion = -1;  // row of KeyboardSuggestions tapped instead of OK, or -1
 };
 
 struct MenuResult {

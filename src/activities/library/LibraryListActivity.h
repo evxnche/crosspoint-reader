@@ -3,6 +3,7 @@
 #include <LibraryIndexFile.h>
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -10,6 +11,7 @@
 
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
+#include "activities/util/KeyboardSuggestions.h"
 #include "components/OptionPopup.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
@@ -104,11 +106,16 @@ class LibraryListActivity final : public UiTabListActivity {
 
   // Data
   void applyFilter();
+  bool recordMatches(const library::ClixRecord& record, const std::string& needle, std::string& author);
   void findArticles(const std::string& needle);
   // An active search lists articleHits after the index matches; this is the
   // path for such an entry, or nullptr.
   const std::string* articleHitFor(int entry) const;
   static std::string articleStem(std::string_view path);
+  void loadArticles();
+  const char* articlePath(size_t i) const { return articleNames.c_str() + articleStarts[i]; }
+  // Each path is followed by its folded stem.
+  const char* articleFold(size_t i) const { return articlePath(i) + strlen(articlePath(i)) + 1; }
   int bookRowCount() const;
   int rowFor(int entry) const;
   // fileName, when asked for, is the on-card name the row's icon derives from
@@ -166,7 +173,32 @@ class LibraryListActivity final : public UiTabListActivity {
   // Saved articles and posts whose file names match the query. Only matches
   // are held, so this stays small next to the index.
   std::vector<std::string> articleHits;
+  // Every /Articles/Web and /Articles/X file, read once and searched in memory
+  // on each key press: "path\0folded stem\0" back to back in one allocation
+  // (PSRAM), with each entry's start offset.
+  std::string articleNames;
+  std::vector<uint32_t> articleStarts;
+  bool articlesLoaded = false;
   bool filterFailed = false;
+
+  // Live results for the search keyboard: books first, then articles and posts.
+  class LiveSearch final : public KeyboardSuggestions {
+   public:
+    explicit LiveSearch(LibraryListActivity& owner) : owner(owner) {}
+    void update(const std::string& text) override;
+    int count() const override { return rows; }
+    int total() const override { return matches; }
+    const char* label(int row) const override { return labels[row].c_str(); }
+    const std::string& path(int row) const { return paths[row]; }
+
+   private:
+    LibraryListActivity& owner;
+    std::string labels[MAX_ROWS];
+    std::string paths[MAX_ROWS];
+    int rows = 0;
+    int matches = 0;
+  };
+  LiveSearch liveSearch{*this};
 
   // One start row per group. Grouping is only offered for the sorted <=512-book
   // index, so this fallible allocation is at most 1 KiB and is reused after its
